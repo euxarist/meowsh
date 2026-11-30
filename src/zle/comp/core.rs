@@ -2317,8 +2317,7 @@ fn strcoll(a: &[u8], b: &[u8]) -> i32 {
     crate::shell::sync_lc_collate();
     match (std::ffi::CString::new(a), std::ffi::CString::new(b)) {
         (Ok(x), Ok(y)) => {
-            // SAFETY: both are valid NUL-terminated strings.
-            let r = unsafe { libc::strcoll(x.as_ptr(), y.as_ptr()) };
+            let r = crate::sys::strcoll(&x, &y);
             r.signum()
         }
         _ => a.cmp(b) as i32,
@@ -3288,10 +3287,9 @@ fn makecomplist(z: &mut Zle, s: &[char], _incmd: i32, lst: i32) -> i32 {
     let odm = z.comp.diffmatches;
     // The function runs with standard input closed, as in zsh.
     let osi = if z.fd != 0 {
-        // SAFETY: plain descriptor calls; 0 is restored below.
-        let fd = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 10) };
+        let fd = crate::sys::dup_high(0);
         if fd >= 0 {
-            unsafe { libc::close(0) };
+            crate::sys::close(0);
         }
         fd
     } else {
@@ -3299,11 +3297,8 @@ fn makecomplist(z: &mut Zle, s: &[char], _incmd: i32, lst: i32) -> i32 {
     };
     let redup = |fd: i32| {
         if fd >= 0 {
-            // SAFETY: fd is the copy of 0 made above.
-            unsafe {
-                libc::dup2(fd, 0);
-                libc::close(fd);
-            }
+            crate::sys::dup2(fd, 0);
+            crate::sys::close(fd);
         }
     };
     let c = &mut z.comp;

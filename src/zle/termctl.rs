@@ -71,8 +71,7 @@ pub fn on_read_start(z: &mut Zle) {
             "zle_bracketed_paste",
             vec!["\x1b[?2004h".into(), "\x1b[?2004l".into()],
         );
-        // SAFETY: isatty only inspects the descriptor.
-        if unsafe { libc::isatty(z.fd) } == 1 {
+        if crate::sys::isatty(z.fd) {
             query_terminal(z);
         }
     }
@@ -882,8 +881,10 @@ fn read_byte(z: &mut Zle, ms: i32) -> Option<u8> {
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: one valid pollfd.
-        let r = unsafe { libc::poll(&mut pfd, 1, left.min(i32::MAX as u128) as i32) };
+        let r = crate::sys::poll(
+            std::slice::from_mut(&mut pfd),
+            left.min(i32::MAX as u128) as i32,
+        );
         let errno = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
         if r < 0 {
             if errno() == libc::EINTR {
@@ -895,8 +896,7 @@ fn read_byte(z: &mut Zle, ms: i32) -> Option<u8> {
             return None;
         }
         let mut b = [0u8; 1];
-        // SAFETY: reads one byte into a one-byte buffer.
-        let n = unsafe { libc::read(z.fd, b.as_mut_ptr().cast(), 1) };
+        let n = crate::sys::read(z.fd, &mut b);
         if n == 1 {
             return Some(b[0]);
         }
@@ -908,23 +908,16 @@ fn read_byte(z: &mut Zle, ms: i32) -> Option<u8> {
 }
 
 fn cbreak(fd: i32) -> Option<libc::termios> {
-    // SAFETY: termios calls on the terminal descriptor with a zeroed,
-    // then filled, struct.
-    unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(fd, &mut t) != 0 {
-            return None;
-        }
-        let saved = t;
-        t.c_lflag &= !(libc::ECHO | libc::ICANON);
-        // Bytes pushed back skip the editor's CR/NL swap, so read them as
-        // typed.
-        t.c_iflag &= !(libc::ICRNL | libc::INLCR);
-        t.c_cc[libc::VMIN] = 1;
-        t.c_cc[libc::VTIME] = 0;
-        libc::tcsetattr(fd, libc::TCSADRAIN, &t);
-        Some(saved)
-    }
+    let mut t = crate::sys::tcgetattr(fd)?;
+    let saved = t;
+    t.c_lflag &= !(libc::ECHO | libc::ICANON);
+    // Bytes pushed back skip the editor's CR/NL swap, so read them as
+    // typed.
+    t.c_iflag &= !(libc::ICRNL | libc::INLCR);
+    t.c_cc[libc::VMIN] = 1;
+    t.c_cc[libc::VTIME] = 0;
+    crate::sys::tcsetattr(fd, libc::TCSADRAIN, &t);
+    Some(saved)
 }
 
 /// Sends `query` and parses responses with the automaton `states`,
@@ -941,10 +934,7 @@ fn probe(z: &mut Zle, query: &str, states: &[u8], mut handle: impl FnMut(u8, &[i
     impl Drop for CbreakGuard {
         fn drop(&mut self) {
             if let Some(t) = self.saved.take() {
-                // SAFETY: restores the settings read in cbreak().
-                unsafe {
-                    libc::tcsetattr(self.fd, libc::TCSADRAIN, &t);
-                }
+                crate::sys::tcsetattr(self.fd, libc::TCSADRAIN, &t);
             }
         }
     }

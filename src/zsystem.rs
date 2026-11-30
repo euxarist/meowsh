@@ -178,8 +178,7 @@ pub fn set_procsubstpid(pid: i32) {
 pub fn sysparam(key: &str) -> Option<String> {
     let num = match key {
         "pid" => std::process::id() as i32,
-        // SAFETY: getppid takes no arguments and cannot fail.
-        "ppid" => unsafe { libc::getppid() },
+        "ppid" => crate::sys::getppid(),
         "procsubstpid" => PROCSUBSTPID.load(Ordering::SeqCst),
         _ => return None,
     };
@@ -191,8 +190,7 @@ pub fn systell(fd: i64) -> Result<i64, String> {
     if fd < 0 || fd > libc::c_int::MAX as i64 {
         return Err("file descriptor out of range".to_string());
     }
-    // SAFETY: lseek takes no pointers; a bad fd just fails with -1.
-    Ok(unsafe { libc::lseek(fd as libc::c_int, 0, libc::SEEK_CUR) })
+    Ok(crate::sys::lseek(fd as libc::c_int, 0, libc::SEEK_CUR))
 }
 
 fn errno() -> i32 {
@@ -370,8 +368,7 @@ fn movefd(fd: i32) -> i32 {
     if fd == -1 || fd >= 10 {
         return fd;
     }
-    // SAFETY: F_DUPFD takes an integer argument; failure returns -1.
-    let fe = unsafe { libc::fcntl(fd, libc::F_DUPFD, 10) };
+    let fe = crate::sys::dup_high_inherit(fd);
     crate::sys::close(fd);
     fe
 }
@@ -381,12 +378,7 @@ fn redup(x: i32, y: i32) -> i32 {
     if x == y {
         return y;
     }
-    // SAFETY: dup2 takes plain descriptors; failure returns -1.
-    let ret = if unsafe { libc::dup2(x, y) } == -1 {
-        -1
-    } else {
-        y
-    };
+    let ret = if crate::sys::dup2(x, y) == -1 { -1 } else { y };
     crate::sys::close(x);
     ret
 }
@@ -452,8 +444,7 @@ pub fn builtin_sysread(words: &[String]) -> i32 {
             revents: 0,
         };
         let ret = loop {
-            // SAFETY: poll_fd is one valid pollfd for the call's duration.
-            let r = unsafe { libc::poll(&mut poll_fd, 1, to_int) };
+            let r = crate::sys::poll(std::slice::from_mut(&mut poll_fd), to_int);
             if r < 0 && save_errno() == libc::EINTR && !interrupted() {
                 continue;
             }
@@ -467,8 +458,7 @@ pub fn builtin_sysread(words: &[String]) -> i32 {
 
     let mut inbuf = vec![0u8; bufsize];
     let count = loop {
-        // SAFETY: inbuf holds bufsize writable bytes.
-        let n = unsafe { libc::read(infd, inbuf.as_mut_ptr().cast(), bufsize) };
+        let n = crate::sys::read(infd, &mut inbuf[..bufsize]);
         if n < 0 && save_errno() == libc::EINTR && !interrupted() {
             continue;
         }
@@ -488,8 +478,7 @@ pub fn builtin_sysread(words: &[String]) -> i32 {
         }
         let mut off = 0;
         while count > 0 {
-            // SAFETY: off + count <= inbuf.len(), so the range is in bounds.
-            let ret = unsafe { libc::write(outfd, inbuf[off..].as_ptr().cast(), count) };
+            let ret = crate::sys::write(outfd, &inbuf[off..off + count]);
             if ret < 0 {
                 if save_errno() == libc::EINTR && !interrupted() {
                     continue;
@@ -549,8 +538,7 @@ pub fn builtin_syswrite(words: &[String]) -> i32 {
     let mut totcount = 0;
     while totcount < data.len() {
         let rest = &data[totcount..];
-        // SAFETY: rest is a live slice of rest.len() bytes.
-        let count = unsafe { libc::write(outfd, rest.as_ptr().cast(), rest.len()) };
+        let count = crate::sys::write(outfd, rest);
         if count < 0 {
             if save_errno() == libc::EINTR && !interrupted() {
                 continue;
@@ -653,8 +641,7 @@ pub fn builtin_sysopen(words: &[String]) -> i32 {
 
     let path = &args[0];
     let fd = match CString::new(path.as_str()) {
-        // SAFETY: c is NUL-terminated; the mode is only read with O_CREAT.
-        Ok(c) => unsafe { libc::open(c.as_ptr(), flags, perms) },
+        Ok(c) => crate::sys::open(&c, flags, perms),
         Err(_) => {
             ERRNO.store(libc::ENOENT, Ordering::SeqCst);
             builtin_err(
@@ -722,8 +709,7 @@ pub fn builtin_sysseek(words: &[String]) -> i32 {
     let Some(pos) = matheval(&args[0]) else {
         return 1;
     };
-    // SAFETY: lseek takes no pointers; a bad fd just fails with -1.
-    if unsafe { libc::lseek(fd, pos.as_int(), w) } == -1 {
+    if crate::sys::lseek(fd, pos.as_int(), w) == -1 {
         save_errno();
         2
     } else {
@@ -899,8 +885,7 @@ fn bin_zsystem_flock(nam: &str, args: &[String]) -> i32 {
         };
     // A name with a NUL cannot exist.
     let opened = match CString::new(file) {
-        // SAFETY: c is a NUL-terminated path.
-        Ok(c) => match unsafe { libc::open(c.as_ptr(), flags) } {
+        Ok(c) => match crate::sys::open(&c, flags, 0) {
             -1 => Err(errno()),
             fd => Ok(fd),
         },
@@ -933,8 +918,7 @@ fn bin_zsystem_flock(nam: &str, args: &[String]) -> i32 {
         .unwrap_or_else(|e| e.into_inner())
         .push(flock_fd);
 
-    // SAFETY: flock is plain data; all-zero is a valid value.
-    let mut lck: libc::flock = unsafe { std::mem::zeroed() };
+    let mut lck = crate::sys::zeroed_flock();
     let l_type = if readlock {
         libc::F_RDLCK
     } else {
@@ -955,8 +939,7 @@ fn bin_zsystem_flock(nam: &str, args: &[String]) -> i32 {
     if timeout > 0.0 {
         let end = Instant::now() + Duration::from_secs_f64(timeout);
         loop {
-            // SAFETY: lck is a valid struct flock for the call's duration.
-            if unsafe { libc::fcntl(flock_fd, libc::F_SETLK, std::ptr::addr_of!(lck)) } >= 0 {
+            if crate::sys::fcntl_lock(flock_fd, libc::F_SETLK, &mut lck) >= 0 {
                 break;
             }
             let e = errno();
@@ -981,8 +964,7 @@ fn bin_zsystem_flock(nam: &str, args: &[String]) -> i32 {
             libc::F_SETLKW
         };
         loop {
-            // SAFETY: lck is a valid struct flock for the call's duration.
-            if unsafe { libc::fcntl(flock_fd, cmd, std::ptr::addr_of!(lck)) } >= 0 {
+            if crate::sys::fcntl_lock(flock_fd, cmd, &mut lck) >= 0 {
                 break;
             }
             let e = errno();

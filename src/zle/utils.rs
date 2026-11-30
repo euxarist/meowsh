@@ -251,11 +251,7 @@ impl Zle {
 
     /// Asks a yes-or-no question already shown; true for yes.
     pub fn getzlequery(&mut self) -> bool {
-        let mut n: libc::c_int = 0;
-        unsafe {
-            libc::ioctl(self.fd, libc::FIONREAD, &mut n);
-        }
-        if n > 0 {
+        if crate::sys::pending_input(self.fd) > 0 {
             refresh::write_tty("n");
             return false;
         }

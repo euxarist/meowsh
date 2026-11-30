@@ -497,7 +497,7 @@ fn builtin_zselect(words: &[String]) -> i32 {
         }
         i += 1;
     }
-    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+    let n = crate::sys::poll(&mut fds[..], timeout);
     if n <= 0 {
         1
     } else {
@@ -1697,7 +1697,7 @@ fn builtin_read(words: &[String]) -> i32 {
         }
     }
     if let Some(p) = prompt {
-        if unsafe { libc::isatty(0) } == 1 {
+        if crate::sys::isatty(0) {
             let _ = crate::sys::write_fd(2, p.as_bytes());
         }
     }
@@ -1709,7 +1709,7 @@ fn builtin_read(words: &[String]) -> i32 {
             revents: 0,
         };
         let ms = (t * 1000.0).round().clamp(0.0, i32::MAX as f64) as i32;
-        if unsafe { libc::poll(&mut pfd, 1, ms) } <= 0 {
+        if crate::sys::poll(std::slice::from_mut(&mut pfd), ms) <= 0 {
             return 1;
         }
     }
@@ -1717,7 +1717,7 @@ fn builtin_read(words: &[String]) -> i32 {
         // -k and -q read keys from the terminal, not standard input,
         // unless -u or -p says otherwise.
         let mut tty: Option<std::fs::File> = None;
-        if !explicit_fd && unsafe { libc::isatty(0) } != 1 {
+        if !explicit_fd && !crate::sys::isatty(0) {
             match std::fs::File::open("/dev/tty") {
                 Ok(f) => {
                     use std::os::fd::AsRawFd;
@@ -1819,7 +1819,7 @@ fn builtin_read(words: &[String]) -> i32 {
                 Err(e) => {
                     let valid = e.valid_up_to();
                     if valid > 0 {
-                        let s = unsafe { std::str::from_utf8_unchecked(&bytes[idx..idx + valid]) };
+                        let s = std::str::from_utf8(&bytes[idx..idx + valid]).unwrap_or_default();
                         for c in s.chars() {
                             out.push((c, escaped[idx]));
                             idx += c.len_utf8();
@@ -1875,14 +1875,14 @@ fn builtin_read(words: &[String]) -> i32 {
 // Reads `n` characters from standard input, from a terminal without
 // waiting for Enter. None at end of input.
 fn read_chars(fd: i32, n: usize) -> Option<String> {
-    let tty = unsafe { libc::isatty(fd) } == 1;
-    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-    if tty && unsafe { libc::tcgetattr(fd, &mut saved) } == 0 {
+    let tty = crate::sys::isatty(fd);
+    let saved = if tty { crate::sys::tcgetattr(fd) } else { None };
+    if let Some(saved) = saved {
         let mut raw = saved;
         raw.c_lflag &= !(libc::ICANON | libc::ECHO);
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
-        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) };
+        crate::sys::tcsetattr(fd, libc::TCSANOW, &raw);
     }
     let mut bytes = Vec::new();
     let mut count = 0;
@@ -1898,8 +1898,8 @@ fn read_chars(fd: i32, n: usize) -> Option<String> {
             _ => break,
         }
     }
-    if tty {
-        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
+    if let Some(saved) = saved {
+        crate::sys::tcsetattr(fd, libc::TCSANOW, &saved);
     }
     if bytes.is_empty() {
         return None;
@@ -2073,7 +2073,7 @@ fn physical_cwd() -> Option<String> {
 
 fn chdir(path: &str) -> Result<(), i32> {
     let c = std::ffi::CString::new(path).map_err(|_| libc::EINVAL)?;
-    if unsafe { libc::chdir(c.as_ptr()) } != 0 {
+    if crate::sys::chdir(&c) != 0 {
         return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
     }
     Ok(())
@@ -3400,7 +3400,7 @@ fn builtin_kill(words: &[String]) -> i32 {
             match kill_targets(spec) {
                 Ok(pids) => {
                     for pid in pids {
-                        if unsafe { libc::kill(pid, sig) } != 0 {
+                        if crate::sys::kill(pid, sig) != 0 {
                             let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
                             builtin_err(
                                 "kill",
@@ -3430,7 +3430,7 @@ fn builtin_kill(words: &[String]) -> i32 {
             ret += 1;
             continue;
         };
-        if unsafe { libc::kill(pid, sig) } != 0 {
+        if crate::sys::kill(pid, sig) != 0 {
             let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
             builtin_err(
                 "kill",
@@ -3521,12 +3521,8 @@ fn fmt_time(tv: libc::timeval) -> String {
 }
 
 fn builtin_times() -> i32 {
-    let mut me: libc::rusage = unsafe { std::mem::zeroed() };
-    let mut kids: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::getrusage(libc::RUSAGE_SELF, &mut me);
-        libc::getrusage(libc::RUSAGE_CHILDREN, &mut kids);
-    }
+    let me = crate::sys::getrusage(libc::RUSAGE_SELF);
+    let kids = crate::sys::getrusage(libc::RUSAGE_CHILDREN);
     out(&format!(
         "{} {}\n{} {}\n",
         fmt_time(me.ru_utime),
@@ -3547,10 +3543,10 @@ fn builtin_umask(words: &[String]) -> i32 {
             args.push(a.clone());
         }
     }
-    let current = unsafe {
-        let m = libc::umask(0);
-        libc::umask(m);
-        m as u32
+    let current = {
+        let m = crate::sys::umask(0);
+        crate::sys::umask(m);
+        m
     };
     let Some(spec) = args.first() else {
         if symbolic {
@@ -3577,9 +3573,7 @@ fn builtin_umask(words: &[String]) -> i32 {
     if spec.chars().all(|c| c.is_digit(8)) {
         match u32::from_str_radix(spec, 8) {
             Ok(m) if m <= 0o777 => {
-                unsafe {
-                    libc::umask(m as libc::mode_t);
-                }
+                crate::sys::umask(m);
                 return 0;
             }
             _ => return usage("umask", &format!("{}: octal number out of range", spec)),
@@ -3623,9 +3617,7 @@ fn builtin_umask(words: &[String]) -> i32 {
             _ => allowed = (allowed & !mask_who) | bits,
         }
     }
-    unsafe {
-        libc::umask((!allowed & 0o777) as libc::mode_t);
-    }
+    crate::sys::umask(!allowed & 0o777);
     0
 }
 
@@ -3764,11 +3756,9 @@ const LIMITS: &[(&str, char, LimKind, &str, libc::c_int)] = &[
 
 fn get_limit(res: usize, hard: bool) -> Option<u64> {
     let entry = LIMITS.get(res)?;
-    let mut lim: libc::rlimit = unsafe { std::mem::zeroed() };
-    if unsafe { libc::getrlimit(entry.4 as _, &mut lim) } != 0 {
-        return None;
-    }
-    Some(if hard { lim.rlim_max } else { lim.rlim_cur } as u64)
+    let lim = crate::sys::getrlimit(entry.4)?;
+    let v: libc::rlim_t = if hard { lim.rlim_max } else { lim.rlim_cur };
+    Some(v as u64)
 }
 
 fn set_limit(name: &str, res: usize, hard: bool, soft: bool, val: u64) -> bool {
@@ -3776,17 +3766,16 @@ fn set_limit(name: &str, res: usize, hard: bool, soft: bool, val: u64) -> bool {
         builtin_err(name, &format!("invalid resource number: {}", res));
         return false;
     };
-    let mut lim: libc::rlimit = unsafe { std::mem::zeroed() };
-    if unsafe { libc::getrlimit(entry.4 as _, &mut lim) } != 0 {
+    let Some(mut lim) = crate::sys::getrlimit(entry.4) else {
         return false;
-    }
+    };
     if hard {
         lim.rlim_max = val as libc::rlim_t;
     }
     if soft {
         lim.rlim_cur = val as libc::rlim_t;
     }
-    if unsafe { libc::setrlimit(entry.4 as _, &lim) } != 0 {
+    if crate::sys::setrlimit(entry.4, &lim) != 0 {
         let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
         builtin_err(
             name,

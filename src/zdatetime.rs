@@ -4,11 +4,7 @@
 
 use crate::params::Value;
 use crate::shell::builtin_err;
-use std::ffi::{CStr, CString, OsString};
-
-extern "C" {
-    fn tzset();
-}
+use std::ffi::{CString, OsString};
 
 fn now() -> (i64, i64) {
     let d = std::time::SystemTime::now()
@@ -34,13 +30,7 @@ pub fn epoch_param(name: &str) -> Option<Value> {
 
 /// Broken-down local time for `secs`, per the process's TZ.
 pub fn localtime(secs: i64) -> Option<libc::tm> {
-    // The platform's time_t: 32 bits on some targets.
-    let t = secs as _;
-    // SAFETY: tm is plain old data, so all-zero is a valid value.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers refer to live locals.
-    let r = unsafe { libc::localtime_r(&t, &mut tm) };
-    (!r.is_null()).then_some(tm)
+    crate::sys::localtime(secs)
 }
 
 // zsh's ztrftimebuf(): takes `decr` bytes from the space left, keeping
@@ -77,9 +67,7 @@ fn via_strftime(spec: &[u8], tm: &libc::tm, left: &mut i64, out: &mut Vec<u8>) -
     // zsh tells a failed conversion from an empty one by whether
     // strftime() touched this byte.
     buf[0] = 1;
-    // SAFETY: buf has `size` writable bytes, cspec is NUL-terminated and
-    // tm is a valid broken-down time.
-    let n = unsafe { libc::strftime(buf.as_mut_ptr().cast(), size, cspec.as_ptr(), tm) };
+    let n = crate::sys::strftime(&mut buf, &cspec, tm);
     if n == 0 && (buf[0] != 0 || (origchar != b'p' && origchar != b'P')) {
         return if buf[0] != 0 {
             Spec::Overflow
@@ -281,8 +269,7 @@ impl TimeEnv {
             Some(_) => {}
             None => std::env::remove_var("TZ"),
         }
-        // SAFETY: tzset() only rereads TZ; localtime_r() does not.
-        unsafe { tzset() };
+        crate::sys::tzset();
         TimeEnv {
             tz,
             locale: set_time_locale(),
@@ -296,11 +283,9 @@ impl Drop for TimeEnv {
             Some(v) => std::env::set_var("TZ", v),
             None => std::env::remove_var("TZ"),
         }
-        // SAFETY: as in enter().
-        unsafe { tzset() };
+        crate::sys::tzset();
         if let Some(l) = &self.locale {
-            // SAFETY: l is a NUL-terminated locale name from setlocale().
-            unsafe { libc::setlocale(libc::LC_TIME, l.as_ptr()) };
+            crate::sys::setlocale(libc::LC_TIME, Some(l.as_c_str()));
         }
     }
 }
@@ -312,18 +297,9 @@ fn set_time_locale() -> Option<CString> {
         .find_map(|n| crate::shell::var_get_opt(n).filter(|v| !v.is_empty()))
         .unwrap_or_else(|| "C".to_string());
     let want = CString::new(want).ok()?;
-    // SAFETY: a null locale only queries; the result is copied before the
-    // next setlocale() call can overwrite it.
-    let saved = unsafe {
-        let cur = libc::setlocale(libc::LC_TIME, std::ptr::null());
-        if cur.is_null() {
-            return None;
-        }
-        CStr::from_ptr(cur).to_owned()
-    };
-    // SAFETY: want is NUL-terminated. An unknown locale leaves LC_TIME as
-    // it was, as in zsh.
-    unsafe { libc::setlocale(libc::LC_TIME, want.as_ptr()) };
+    let saved = crate::sys::setlocale(libc::LC_TIME, None)?;
+    // An unknown locale leaves LC_TIME as it was, as in zsh.
+    crate::sys::setlocale(libc::LC_TIME, Some(want.as_c_str()));
     Some(saved)
 }
 
@@ -539,22 +515,18 @@ fn reverse_strftime(name: &str, fmt: &str, input: &str, scalar: Option<&str>, qu
         }
         return 1;
     };
-    // SAFETY: tm is plain old data, so all-zero is a valid value.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let mut tm = crate::sys::zeroed_tm();
     // mktime() then guesses DST for the current zone, and day 0 would be
     // the last day of the previous month.
     tm.tm_isdst = -1;
     tm.tm_mday = 1;
-    // SAFETY: both strings are NUL-terminated and tm is a live local.
-    let endp = unsafe { libc::strptime(cin.as_ptr(), cfmt.as_ptr(), &mut tm) };
-    if endp.is_null() {
+    let Some(consumed) = crate::sys::strptime(&cin, &cfmt, &mut tm) else {
         if !quiet {
             builtin_err(name, "format not matched");
         }
         return 1;
-    }
-    // SAFETY: tm is a live local filled in by strptime().
-    let t = unsafe { libc::mktime(&mut tm) } as i64;
+    };
+    let t = crate::sys::mktime(&mut tm);
     match scalar {
         Some(s) => {
             crate::shell::var_set(s, &t.to_string(), false);
@@ -563,8 +535,7 @@ fn reverse_strftime(name: &str, fmt: &str, input: &str, scalar: Option<&str>, qu
             let _ = crate::sys::write_fd(1, format!("{}\n", t).as_bytes());
         }
     }
-    // SAFETY: strptime() returned a pointer into cin, which is still alive.
-    if unsafe { *endp } != 0 && !quiet {
+    if consumed < cin.as_bytes().len() && !quiet {
         builtin_err(name, "warning: input string not completely matched");
     }
     0

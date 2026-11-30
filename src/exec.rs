@@ -147,13 +147,7 @@ fn expansion_failed(e: ExpError) -> i32 {
 }
 
 pub fn strerror(errno: i32) -> String {
-    unsafe {
-        let p = libc::strerror(errno);
-        if p.is_null() {
-            return format!("error {}", errno);
-        }
-        std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
-    }
+    crate::sys::strerror(errno)
 }
 
 fn last_errno() -> i32 {
@@ -186,16 +180,16 @@ pub fn fork_process(kind: ForkKind) -> i32 {
     if pid == 0 {
         if jc {
             match kind {
-                ForkKind::Foreground(pgid) => unsafe {
-                    libc::setpgid(0, pgid);
+                ForkKind::Foreground(pgid) => {
+                    crate::sys::setpgid(0, pgid);
                     let fd = TTY_FD.load(Ordering::SeqCst);
                     if fd >= 0 {
-                        libc::tcsetpgrp(fd, libc::getpgrp());
+                        crate::sys::tcsetpgrp(fd, crate::sys::getpgrp());
                     }
-                },
-                ForkKind::Background => unsafe {
-                    libc::setpgid(0, 0);
-                },
+                }
+                ForkKind::Background => {
+                    crate::sys::setpgid(0, 0);
+                }
                 ForkKind::Inline => {}
             }
         }
@@ -220,12 +214,12 @@ pub fn fork_process(kind: ForkKind) -> i32 {
         TTY_FD.store(-1, Ordering::SeqCst);
     } else if jc {
         match kind {
-            ForkKind::Foreground(pgid) => unsafe {
-                libc::setpgid(pid, if pgid == 0 { pid } else { pgid });
-            },
-            ForkKind::Background => unsafe {
-                libc::setpgid(pid, pid);
-            },
+            ForkKind::Foreground(pgid) => {
+                crate::sys::setpgid(pid, if pgid == 0 { pid } else { pgid });
+            }
+            ForkKind::Background => {
+                crate::sys::setpgid(pid, pid);
+            }
             ForkKind::Inline => {}
         }
     }
@@ -245,7 +239,7 @@ pub fn exit_child(status: i32) -> ! {
         _ => status,
     };
     let _ = std::io::stdout().flush();
-    unsafe { libc::_exit(status & 0xff) }
+    crate::sys::exit_now(status & 0xff)
 }
 
 /// Exits the shell: runs the EXIT trap and terminates the process.
@@ -268,7 +262,7 @@ pub fn output_file_subst(src: &str) -> Option<String> {
         });
     let mut buf = format!("{}XXXXXX", prefix).into_bytes();
     buf.push(0);
-    let fd = unsafe { libc::mkstemp(buf.as_mut_ptr() as *mut libc::c_char) };
+    let fd = crate::sys::mkstemp(&mut buf);
     if fd < 0 {
         shell_err(&format!(
             "can't create temporary file: {}",
@@ -368,13 +362,13 @@ pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, S
             args.extend(words.iter().cloned());
             let st = call_function(&body, &args, line);
             let _ = std::io::stdout().flush();
-            unsafe { libc::_exit(st) }
+            crate::sys::exit_now(st)
         }
         shell_err(&format!(
             "command not found: {}",
             crate::shell::nice_str(name)
         ));
-        unsafe { libc::_exit(127) }
+        crate::sys::exit_now(127)
     };
     let env_argv0 = argv0
         .is_none()
@@ -395,7 +389,7 @@ pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, S
             .collect::<Option<Vec<_>>>(),
     ) else {
         err_line(&format!("meowsh: {}: invalid argument", name));
-        unsafe { libc::_exit(126) }
+        crate::sys::exit_now(126)
     };
     let envp: Vec<CString> = env
         .iter()
@@ -458,7 +452,7 @@ pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, S
         }
     }
     shell_err(&file_error(name, e));
-    unsafe { libc::_exit(if e == libc::ENOENT { 127 } else { 126 }) }
+    crate::sys::exit_now(if e == libc::ENOENT { 127 } else { 126 })
 }
 
 // The interpreter and optional argument of a `#!` line.
@@ -518,7 +512,7 @@ pub fn file_error(path: &str, errno: i32) -> String {
 fn open_file(path: &str, flags: i32) -> Result<i32, String> {
     let c = CString::new(crate::shell::zstr_to_bytes(path))
         .map_err(|_| format!("invalid file name: {}", path))?;
-    let fd = unsafe { libc::open(c.as_ptr(), flags | libc::O_CLOEXEC, 0o666 as libc::c_uint) };
+    let fd = crate::sys::open(&c, flags | libc::O_CLOEXEC, 0o666);
     if fd < 0 {
         return Err(file_error(path, last_errno()));
     }
@@ -576,7 +570,7 @@ fn open_redir(r: &Redir) -> Result<Target, Option<String>> {
             }
             match target.parse::<i32>() {
                 Ok(n) if n >= 0 => {
-                    if unsafe { libc::fcntl(n, libc::F_GETFD) } < 0 {
+                    if !crate::sys::fd_is_open(n) {
                         return Err(Some(format!(
                             "{}: {}",
                             n,
@@ -681,15 +675,13 @@ fn multio_worker(sources: &[i32], sinks: &[i32], keep: &[i32]) -> i32 {
     // The worker keeps only its own descriptors.
     for fd in 0..256 {
         if !sources.contains(&fd) && !sinks.contains(&fd) && !keep.contains(&fd) {
-            unsafe {
-                libc::close(fd);
-            }
+            close(fd);
         }
     }
     let mut buf = [0u8; 8192];
     for &src in sources {
         loop {
-            let n = unsafe { libc::read(src, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            let n = crate::sys::read(src, &mut buf);
             if n <= 0 {
                 break;
             }
@@ -698,17 +690,15 @@ fn multio_worker(sources: &[i32], sinks: &[i32], keep: &[i32]) -> i32 {
             }
         }
     }
-    unsafe { libc::_exit(0) }
+    crate::sys::exit_now(0)
 }
 
 fn move_fd(src: i32, dst: i32) -> bool {
     if src == dst {
-        unsafe {
-            libc::fcntl(dst, libc::F_SETFD, 0);
-        }
+        crate::sys::clear_cloexec(dst);
         true
     } else {
-        let ok = unsafe { libc::dup2(src, dst) } >= 0;
+        let ok = crate::sys::dup2(src, dst) >= 0;
         close(src);
         ok
     }
@@ -766,10 +756,8 @@ pub fn apply_redirs(redirs: &[Redir], save: bool) -> Result<SavedFds, RedirError
         let dir = redir_output(r.op);
         if multios {
             let owned = match &target {
-                Target::Opened(t) | Target::Both(t) => unsafe {
-                    libc::fcntl(*t, libc::F_DUPFD_CLOEXEC, 10)
-                },
-                Target::Dup(src) => unsafe { libc::fcntl(*src, libc::F_DUPFD_CLOEXEC, 10) },
+                Target::Opened(t) | Target::Both(t) => crate::sys::dup_high(*t),
+                Target::Dup(src) => crate::sys::dup_high(*src),
                 Target::Close => -1,
             };
             let pos = multi.iter().position(|(f, _, _)| *f == fd);
@@ -788,7 +776,7 @@ pub fn apply_redirs(redirs: &[Redir], save: bool) -> Result<SavedFds, RedirError
                         _ => false,
                     };
                     if piped {
-                        targets.push(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10) });
+                        targets.push(crate::sys::dup_high(fd));
                     }
                     targets.push(owned);
                     multi.push((fd, d, targets));
@@ -806,13 +794,11 @@ pub fn apply_redirs(redirs: &[Redir], save: bool) -> Result<SavedFds, RedirError
         }
         let ok = match target {
             Target::Opened(newfd) => {
-                let ok = newfd == fd || unsafe { libc::dup2(newfd, fd) } >= 0;
+                let ok = newfd == fd || crate::sys::dup2(newfd, fd) >= 0;
                 if newfd != fd {
                     close(newfd);
                 } else {
-                    unsafe {
-                        libc::fcntl(fd, libc::F_SETFD, 0);
-                    }
+                    crate::sys::clear_cloexec(fd);
                 }
                 ok
             }
@@ -821,23 +807,23 @@ pub fn apply_redirs(redirs: &[Redir], save: bool) -> Result<SavedFds, RedirError
                     saved.push((2, dup_high(2)));
                 }
                 let ok1 = if newfd == fd {
-                    unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+                    crate::sys::clear_cloexec(fd);
                     true
                 } else {
-                    unsafe { libc::dup2(newfd, fd) >= 0 }
+                    crate::sys::dup2(newfd, fd) >= 0
                 };
                 let ok2 = if newfd == 2 {
-                    unsafe { libc::fcntl(2, libc::F_SETFD, 0) };
+                    crate::sys::clear_cloexec(2);
                     true
                 } else {
-                    unsafe { libc::dup2(newfd, 2) >= 0 }
+                    crate::sys::dup2(newfd, 2) >= 0
                 };
                 if newfd != fd && newfd != 2 {
                     close(newfd);
                 }
                 ok1 && ok2
             }
-            Target::Dup(src) => src == fd || unsafe { libc::dup2(src, fd) } >= 0,
+            Target::Dup(src) => src == fd || crate::sys::dup2(src, fd) >= 0,
             Target::Close => {
                 close(fd);
                 if save && fd == 1 {
@@ -871,9 +857,7 @@ pub fn apply_redirs(redirs: &[Redir], save: bool) -> Result<SavedFds, RedirError
             multio_worker(&targets, &[pw], &[])
         };
         let mine = if output { pw } else { pr };
-        unsafe {
-            libc::dup2(mine, fd);
-        }
+        crate::sys::dup2(mine, fd);
         close(pr);
         close(pw);
         targets.iter().for_each(|&f| close(f));
@@ -923,40 +907,31 @@ fn exec_with_multios(words: &[String], argv0: Option<&str>, env: &[(String, Stri
             }
         }
         for (w, _) in workers {
-            let mut ws = 0;
-            unsafe {
-                libc::waitpid(w, &mut ws, 0);
-            }
+            let _ = crate::sys::waitpid(w, 0);
         }
-        unsafe { libc::_exit(1) }
+        crate::sys::exit_now(1)
     }
     if pid == 0 {
         exec_external_as(words, argv0, env);
     }
-    let mut st = 0;
-    unsafe {
-        libc::waitpid(pid, &mut st, 0);
-        for fd in 0..10 {
-            libc::close(fd);
-        }
-        for (_, fd) in &workers {
-            if *fd >= 10 {
-                libc::close(*fd);
-            }
+    let (_, st) = crate::sys::waitpid(pid, 0);
+    for fd in 0..10 {
+        close(fd);
+    }
+    for (_, fd) in &workers {
+        if *fd >= 10 {
+            close(*fd);
         }
     }
     for (w, _) in workers {
-        let mut ws = 0;
-        unsafe {
-            libc::waitpid(w, &mut ws, 0);
-        }
+        let _ = crate::sys::waitpid(w, 0);
     }
     let code = if libc::WIFEXITED(st) {
         libc::WEXITSTATUS(st)
     } else {
         128 + libc::WTERMSIG(st)
     };
-    unsafe { libc::_exit(code) }
+    crate::sys::exit_now(code)
 }
 
 fn take_multio_pids() -> Vec<(i32, i32)> {
@@ -1008,7 +983,7 @@ fn redir_to_var(r: &Redir, var: &str) -> Result<(), RedirError> {
         var_get(var)
     };
     let held = raw_val.trim().parse::<i32>().ok();
-    let is_open = |fd: i32| unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0;
+    let is_open = crate::sys::fd_is_open;
     if closing {
         let fd = held.unwrap_or(-1);
         if fd < 0 || !is_open(fd) {
@@ -1043,7 +1018,7 @@ fn redir_to_var(r: &Redir, var: &str) -> Result<(), RedirError> {
             return Err(RedirError);
         }
     };
-    let fd = unsafe { libc::fcntl(src.0, libc::F_DUPFD, 10) };
+    let fd = crate::sys::dup_high_inherit(src.0);
     if src.1 {
         close(src.0);
     }
@@ -1072,9 +1047,7 @@ pub fn restore_redirs(saved: SavedFds) {
             STDOUT_CLOSED_FOR_CMD.store(false, std::sync::atomic::Ordering::Relaxed);
         }
         if copy >= 0 {
-            unsafe {
-                libc::dup2(copy, fd);
-            }
+            crate::sys::dup2(copy, fd);
             close(copy);
         } else {
             close(fd);
@@ -1082,10 +1055,7 @@ pub fn restore_redirs(saved: SavedFds) {
     }
     // MULTIOS copiers finish once every writer has closed.
     for pid in workers {
-        let mut st = 0;
-        unsafe {
-            libc::waitpid(pid, &mut st, 0);
-        }
+        let _ = crate::sys::waitpid(pid, 0);
     }
 }
 
@@ -2166,33 +2136,25 @@ fn check_rm_all(dir: &str) -> bool {
 // key, without echo, y or n (newline means n).
 fn get_query() -> bool {
     let fd = 0;
-    let mut pending: libc::c_int = 0;
-    unsafe {
-        libc::ioctl(fd, libc::FIONREAD, &mut pending);
-    }
+    let pending = crate::sys::pending_input(fd);
     if pending > 0 {
         let mut b = vec![0u8; pending as usize];
-        unsafe {
-            libc::read(fd, b.as_mut_ptr() as *mut libc::c_void, b.len());
-        }
+        crate::sys::read(fd, &mut b);
         let _ = crate::sys::write_fd(2, b"n\n");
         return false;
     }
-    let mut old: libc::termios = unsafe { std::mem::zeroed() };
-    let tty = unsafe { libc::tcgetattr(fd, &mut old) } == 0;
-    if tty {
+    let old = crate::sys::tcgetattr(fd);
+    if let Some(old) = old {
         let mut t = old;
         t.c_lflag &= !(libc::ECHO | libc::ICANON);
         t.c_cc[libc::VMIN] = 1;
         t.c_cc[libc::VTIME] = 0;
-        unsafe {
-            libc::tcsetattr(fd, libc::TCSANOW, &t);
-        }
+        crate::sys::tcsetattr(fd, libc::TCSANOW, &t);
     }
     let mut answer = b'n';
     loop {
         let mut c = [0u8; 1];
-        if unsafe { libc::read(fd, c.as_mut_ptr() as *mut libc::c_void, 1) } != 1 {
+        if crate::sys::read(fd, &mut c) != 1 {
             break;
         }
         match c[0].to_ascii_lowercase() {
@@ -2206,10 +2168,8 @@ fn get_query() -> bool {
             }
         }
     }
-    if tty {
-        unsafe {
-            libc::tcsetattr(fd, libc::TCSANOW, &old);
-        }
+    if let Some(old) = old {
+        crate::sys::tcsetattr(fd, libc::TCSANOW, &old);
     }
     let _ = crate::sys::write_fd(2, &[answer, b'\n']);
     answer == b'y'
@@ -3179,10 +3139,8 @@ fn run_pipeline(cmds: &[Node]) -> i32 {
             let st = exec_node(cmd);
             PIPE_IN.store(false, std::sync::atomic::Ordering::SeqCst);
             if saved >= 0 {
-                unsafe {
-                    libc::dup2(saved, 0);
-                    libc::close(saved);
-                }
+                crate::sys::dup2(saved, 0);
+                close(saved);
             } else {
                 close(0);
             }
@@ -3285,11 +3243,7 @@ fn runs_in_shell(node: &Node) -> bool {
 }
 
 fn rusage(who: i32) -> libc::rusage {
-    let mut r: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::getrusage(who, &mut r);
-    }
-    r
+    crate::sys::getrusage(who)
 }
 
 fn tv_secs(tv: libc::timeval) -> f64 {
@@ -4197,8 +4151,7 @@ fn command_subst_in(src: &str) -> (String, i32) {
     let bytes = read_all(r);
     close(r);
     let status = loop {
-        let mut st = 0;
-        let rc = unsafe { libc::waitpid(pid, &mut st, 0) };
+        let (rc, st) = crate::sys::waitpid(pid, 0);
         if rc == pid {
             break status_to_exit(st);
         }
@@ -4273,7 +4226,7 @@ fn process_subst_in(src: &str, read: bool) -> Option<String> {
     if fd < 0 {
         return None;
     }
-    unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+    crate::sys::clear_cloexec(fd);
     PROCSUB_FDS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -4309,7 +4262,7 @@ pub fn run_input(mut next: impl FnMut(bool) -> InputLine, mut on_command: impl F
                         with_shell(|s| s.history.lock().map(|h| h.clone()).unwrap_or_default());
                     match crate::history::expand(&l, &hist) {
                         Ok(new) => {
-                            if new != l && unsafe { libc::isatty(0) } == 1 {
+                            if new != l && crate::sys::isatty(0) {
                                 let _ = crate::sys::write_fd(2, &crate::shell::zstr_to_bytes(&new));
                             }
                             l = new;

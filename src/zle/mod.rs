@@ -447,7 +447,7 @@ impl Zle {
                     revents: 0,
                 });
             }
-            let r = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, wait) };
+            let r = crate::sys::poll(&mut pfds, wait);
             if r < 0 {
                 let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
                 if e == libc::EINTR {
@@ -486,7 +486,7 @@ impl Zle {
                 continue;
             }
             let mut b = [0u8; 1];
-            let n = unsafe { libc::read(self.fd, b.as_mut_ptr() as *mut libc::c_void, 1) };
+            let n = crate::sys::read(self.fd, &mut b);
             if n == 1 {
                 return Ok(b[0]);
             }
@@ -934,13 +934,11 @@ impl Zle {
             return 1;
         };
         // Standard input is the terminal's; widgets get /dev/null.
-        let saved_in = unsafe { libc::dup(0) };
-        let nul = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
+        let saved_in = crate::sys::dup(0);
+        let nul = crate::sys::open(c"/dev/null", libc::O_RDWR | libc::O_NOCTTY, 0);
         if nul >= 0 {
-            unsafe {
-                libc::dup2(nul, 0);
-                libc::close(nul);
-            }
+            crate::sys::dup2(nul, 0);
+            crate::sys::close(nul);
         }
         let mut words = vec![fname.to_string()];
         words.extend(args.iter().cloned());
@@ -963,10 +961,8 @@ impl Zle {
             params::push(self);
         }
         if saved_in >= 0 {
-            unsafe {
-                libc::dup2(saved_in, 0);
-                libc::close(saved_in);
-            }
+            crate::sys::dup2(saved_in, 0);
+            crate::sys::close(saved_in);
         }
         if matches!(crate::exec::flow(), crate::types::Flow::Return(_)) {
             crate::exec::set_flow(crate::types::Flow::None);
@@ -1097,42 +1093,35 @@ fn exit_pending() -> bool {
 }
 
 fn set_raw(fd: i32) -> Option<libc::termios> {
-    unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(fd, &mut t) != 0 {
-            return None;
-        }
-        let saved = t;
-        EOFCHAR.with(|e| e.set(t.c_cc[libc::VEOF] as i32));
-        let vdisable = libc::_POSIX_VDISABLE as libc::cc_t;
-        if !crate::options::is_set("flowcontrol") {
-            t.c_iflag &= !libc::IXON;
-            t.c_cc[libc::VSTART] = vdisable;
-            t.c_cc[libc::VSTOP] = vdisable;
-        }
-        t.c_lflag &= !(libc::ICANON | libc::ECHO | libc::FLUSHO);
-        t.c_oflag &= !libc::TABDLY;
-        t.c_oflag |= libc::ONLCR;
-        for c in [libc::VQUIT, libc::VDISCARD, libc::VSUSP, libc::VLNEXT] {
-            t.c_cc[c] = vdisable;
-        }
-        // BSD and macOS also reserve ^Y (delayed suspend) in the line discipline.
-        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        {
-            t.c_cc[libc::VDSUSP] = vdisable;
-        }
-        t.c_cc[libc::VMIN] = 1;
-        t.c_cc[libc::VTIME] = 0;
-        t.c_iflag |= libc::INLCR | libc::ICRNL;
-        libc::tcsetattr(fd, libc::TCSADRAIN, &t);
-        Some(saved)
+    let mut t = crate::sys::tcgetattr(fd)?;
+    let saved = t;
+    EOFCHAR.with(|e| e.set(t.c_cc[libc::VEOF] as i32));
+    let vdisable = libc::_POSIX_VDISABLE as libc::cc_t;
+    if !crate::options::is_set("flowcontrol") {
+        t.c_iflag &= !libc::IXON;
+        t.c_cc[libc::VSTART] = vdisable;
+        t.c_cc[libc::VSTOP] = vdisable;
     }
+    t.c_lflag &= !(libc::ICANON | libc::ECHO | libc::FLUSHO);
+    t.c_oflag &= !libc::TABDLY;
+    t.c_oflag |= libc::ONLCR;
+    for c in [libc::VQUIT, libc::VDISCARD, libc::VSUSP, libc::VLNEXT] {
+        t.c_cc[c] = vdisable;
+    }
+    // BSD and macOS also reserve ^Y (delayed suspend) in the line discipline.
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    {
+        t.c_cc[libc::VDSUSP] = vdisable;
+    }
+    t.c_cc[libc::VMIN] = 1;
+    t.c_cc[libc::VTIME] = 0;
+    t.c_iflag |= libc::INLCR | libc::ICRNL;
+    crate::sys::tcsetattr(fd, libc::TCSADRAIN, &t);
+    Some(saved)
 }
 
 fn restore_term(fd: i32, t: &libc::termios) {
-    unsafe {
-        libc::tcsetattr(fd, libc::TCSADRAIN, t);
-    }
+    crate::sys::tcsetattr(fd, libc::TCSADRAIN, t);
 }
 
 thread_local! {

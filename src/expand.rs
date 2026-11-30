@@ -684,23 +684,14 @@ fn tilde(chars: &[char], i: usize, assign: bool) -> Result<Option<(String, usize
 }
 
 fn home_of(user: Option<&str>) -> Option<String> {
-    unsafe {
-        let pw = match user {
-            Some(u) => {
-                let cu = std::ffi::CString::new(u).ok()?;
-                libc::getpwnam(cu.as_ptr())
-            }
-            None => libc::getpwuid(libc::getuid()),
-        };
-        if pw.is_null() || (*pw).pw_dir.is_null() {
-            return None;
+    let pw = match user {
+        Some(u) => {
+            let cu = std::ffi::CString::new(u).ok()?;
+            crate::sys::getpwnam(&cu)
         }
-        Some(
-            std::ffi::CStr::from_ptr((*pw).pw_dir)
-                .to_string_lossy()
-                .into_owned(),
-        )
-    }
+        None => crate::sys::getpwuid(crate::sys::getuid()),
+    }?;
+    pw.dir.map(|d| String::from_utf8_lossy(&d).into_owned())
 }
 
 fn unescape_bquote(inner: &[char], in_dq: bool) -> String {
@@ -4220,9 +4211,9 @@ fn nofork(body: &[char], quoted: bool) -> ExpResult<Option<Val>> {
         _ => None,
     };
     use std::os::fd::AsRawFd;
-    let saved_out = capture.as_ref().map(|f| unsafe {
-        let saved = libc::dup(1);
-        libc::dup2(f.as_raw_fd(), 1);
+    let saved_out = capture.as_ref().map(|f| {
+        let saved = crate::sys::dup(1);
+        crate::sys::dup2(f.as_raw_fd(), 1);
         saved
     });
     with_shell(|s| s.func_depth += 1);
@@ -4266,10 +4257,8 @@ fn nofork(body: &[char], quoted: bool) -> ExpResult<Option<Val>> {
     with_shell(|s| s.func_depth -= 1);
     let result = match (capture, saved_out) {
         (Some(mut f), Some(saved)) => {
-            unsafe {
-                libc::dup2(saved, 1);
-                libc::close(saved);
-            }
+            crate::sys::dup2(saved, 1);
+            crate::sys::close(saved);
             use std::io::{Read, Seek};
             let mut bytes = Vec::new();
             let _ = f.seek(std::io::SeekFrom::Start(0));

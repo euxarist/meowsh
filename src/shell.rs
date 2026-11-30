@@ -40,7 +40,7 @@ pub fn with_shell<R>(f: impl FnOnce(&mut Shell) -> R) -> R {
 pub fn shell_init() {
     let mut shell = SHELL.shell.lock().unwrap_or_else(|e| e.into_inner());
     shell.shell_pid = std::process::id() as i32;
-    shell.shell_pgid = unsafe { libc::getpgrp() };
+    shell.shell_pgid = crate::sys::getpgrp();
     shell.last_status = 0;
     *shell.next_job_id.lock().unwrap() = 1;
 
@@ -162,7 +162,7 @@ pub fn shell_init() {
     // POSIX: IFS is reset at startup rather than inherited (zsh's default
     // includes a trailing NUL).
     set(&mut shell, "IFS", " \t\n\0".to_string(), 0);
-    let ppid = unsafe { libc::getppid() };
+    let ppid = crate::sys::getppid();
     set(&mut shell, "PPID", ppid.to_string(), 0);
     let shlvl = shell
         .scalar("SHLVL")
@@ -421,8 +421,7 @@ pub fn terminal_size() -> Option<(u16, u16)> {
         if fd < 0 {
             continue;
         }
-        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-        if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
+        if let Some(ws) = crate::sys::winsize(fd).filter(|ws| ws.ws_col > 0) {
             return Some((ws.ws_col, ws.ws_row));
         }
     }
@@ -501,16 +500,7 @@ fn dynamic_var(name: &str) -> Option<String> {
     match name {
         "SRANDOM" if crate::modules::feature_available("p:SRANDOM") => {
             crate::typeset::SRANDOM_LOADED.store(true, Ordering::Relaxed);
-            let mut b = [0u8; 4];
-            #[cfg(target_os = "linux")]
-            unsafe {
-                libc::getrandom(b.as_mut_ptr() as *mut libc::c_void, 4, 0);
-            }
-            #[cfg(not(target_os = "linux"))]
-            unsafe {
-                libc::arc4random_buf(b.as_mut_ptr() as *mut libc::c_void, 4);
-            }
-            Some(u32::from_ne_bytes(b).to_string())
+            Some(crate::sys::random_u32().to_string())
         }
         "RANDOM" => {
             let mut x = RANDOM_STATE.load(Ordering::Relaxed);
@@ -563,18 +553,13 @@ fn dynamic_var(name: &str) -> Option<String> {
             .map(|p| p.to_string_lossy().into_owned()),
         "LINENO" => Some(lineno().to_string()),
         // zsh's user and group ids.
-        "UID" => Some(unsafe { libc::getuid() }.to_string()),
-        "EUID" => Some(unsafe { libc::geteuid() }.to_string()),
-        "GID" => Some(unsafe { libc::getgid() }.to_string()),
-        "EGID" => Some(unsafe { libc::getegid() }.to_string()),
-        "USERNAME" => unsafe {
-            let pw = libc::getpwuid(libc::getuid());
-            (!pw.is_null() && !(*pw).pw_name.is_null()).then(|| {
-                std::ffi::CStr::from_ptr((*pw).pw_name)
-                    .to_string_lossy()
-                    .into_owned()
-            })
-        },
+        "UID" => Some(crate::sys::getuid().to_string()),
+        "EUID" => Some(crate::sys::geteuid().to_string()),
+        "GID" => Some(crate::sys::getgid().to_string()),
+        "EGID" => Some(crate::sys::getegid().to_string()),
+        "USERNAME" => crate::sys::getpwuid(crate::sys::getuid())
+            .and_then(|pw| pw.name)
+            .map(|name| String::from_utf8_lossy(&name).into_owned()),
         "COLUMNS" => terminal_size().map(|(c, _)| c.to_string()),
         "LINES" => terminal_size().map(|(_, r)| r.to_string()),
         _ => None,
@@ -1350,13 +1335,11 @@ fn var_set_inner(name: &str, value: &str, export: bool) -> bool {
         && !crate::exec::sh_emulation_pub()
     {
         let id = crate::arith::eval(value).unwrap_or(-1) as libc::uid_t;
-        let (r, what) = unsafe {
-            match name {
-                "UID" => (libc::setuid(id), "user ID"),
-                "EUID" => (libc::seteuid(id), "effective user ID"),
-                "GID" => (libc::setgid(id), "group ID"),
-                _ => (libc::setegid(id), "effective group ID"),
-            }
+        let (r, what) = match name {
+            "UID" => (crate::sys::setuid(id), "user ID"),
+            "EUID" => (crate::sys::seteuid(id), "effective user ID"),
+            "GID" => (crate::sys::setgid(id), "group ID"),
+            _ => (crate::sys::setegid(id), "effective group ID"),
         };
         if r != 0 {
             let e =
@@ -2327,8 +2310,8 @@ impl Prompt {
                 i32::from(v == arg)
             }
             '?' => i32::from(with_shell(|s| s.last_status) as i64 == arg),
-            '#' => i32::from(unsafe { libc::geteuid() } as i64 == arg),
-            'g' => i32::from(unsafe { libc::getegid() } as i64 == arg),
+            '#' => i32::from(crate::sys::geteuid() as i64 == arg),
+            'g' => i32::from(crate::sys::getegid() as i64 == arg),
             'j' => i32::from(jobs_count().parse::<i64>().unwrap_or(0) >= arg),
             'L' => i32::from(var_get("SHLVL").parse::<i64>().unwrap_or(0) >= arg),
             'S' => {
@@ -2349,7 +2332,7 @@ impl Prompt {
                 i32::from(depth >= arg)
             }
             '_' => i32::from(crate::exec::CMD_STACK.lock().map_or(0, |c| c.len()) as i64 >= arg),
-            '!' => i32::from(unsafe { libc::geteuid() } == 0),
+            '!' => i32::from(crate::sys::geteuid() == 0),
             'l' => 0,
             _ => -1,
         }
@@ -2510,14 +2493,7 @@ impl Prompt {
                 }
                 'n' => out.push_str(&var_get("USERNAME")),
                 'l' | 'y' => {
-                    let tty = unsafe {
-                        let p = libc::ttyname(0);
-                        if p.is_null() {
-                            String::new()
-                        } else {
-                            std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
-                        }
-                    };
+                    let tty = crate::sys::ttyname(0).unwrap_or_default();
                     let shown = if tty.is_empty() {
                         "()".to_string()
                     } else if e == 'l' {
@@ -2661,18 +2637,11 @@ impl Prompt {
 }
 
 fn hostname_full() -> String {
-    let mut buf = vec![0u8; 256];
-    unsafe {
-        if libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) == 0 {
-            let cstr = std::ffi::CStr::from_ptr(buf.as_ptr() as *const libc::c_char);
-            return cstr.to_string_lossy().into_owned();
-        }
-    }
-    String::new()
+    crate::sys::hostname()
 }
 
 fn is_root() -> bool {
-    unsafe { libc::geteuid() == 0 }
+    crate::sys::geteuid() == 0
 }
 
 fn time_fmt(fmt: &str) -> String {
@@ -2680,15 +2649,8 @@ fn time_fmt(fmt: &str) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    // The platform's time_t, which libc no longer lets 32-bit musl name.
-    let t = now.as_secs() as _;
-    // SAFETY: localtime_r fills a zeroed tm from a valid time_t.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&t, &mut tm).is_null() {
-            return String::new();
-        }
-        tm
+    let Some(tm) = crate::sys::localtime(now.as_secs() as i64) else {
+        return String::new();
     };
     crate::zdatetime::format_time(fmt.as_bytes(), &tm, i64::from(now.subsec_nanos()))
         .map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -2973,7 +2935,7 @@ pub fn bytes_to_zstr(bytes: &[u8]) -> String {
             Err(e) => {
                 let valid = e.valid_up_to();
                 if valid > 0 {
-                    out.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[i..i + valid]) });
+                    out.push_str(std::str::from_utf8(&bytes[i..i + valid]).unwrap_or_default());
                     i += valid;
                 }
                 let bad = e.error_len().unwrap_or(bytes.len() - i);
@@ -3091,9 +3053,7 @@ pub fn collate(a: &str, b: &str) -> std::cmp::Ordering {
         std::ffi::CString::new(zstr_to_bytes(a)),
         std::ffi::CString::new(zstr_to_bytes(b)),
     ) {
-        (Ok(ca), Ok(cb)) => unsafe { libc::strcoll(ca.as_ptr(), cb.as_ptr()) }
-            .cmp(&0)
-            .then_with(|| a.cmp(b)),
+        (Ok(ca), Ok(cb)) => crate::sys::strcoll(&ca, &cb).cmp(&0).then_with(|| a.cmp(b)),
         _ => a.cmp(b),
     }
 }
@@ -3117,8 +3077,8 @@ pub fn sync_lc_collate() -> String {
         let mut last = LAST_LC_COLLATE.lock().unwrap_or_else(|e| e.into_inner());
         if last.as_deref() != Some(want.as_str()) {
             if let Ok(c) = std::ffi::CString::new(zstr_to_bytes(&want)) {
-                if unsafe { libc::setlocale(libc::LC_COLLATE, c.as_ptr()) }.is_null() {
-                    unsafe { libc::setlocale(libc::LC_COLLATE, c"C".as_ptr()) };
+                if crate::sys::setlocale(libc::LC_COLLATE, Some(&c)).is_none() {
+                    crate::sys::setlocale(libc::LC_COLLATE, Some(c"C"));
                 }
             }
             *last = Some(want.clone());
@@ -3136,9 +3096,9 @@ pub fn sync_lc_ctype() {
         return;
     }
     if let Ok(c) = std::ffi::CString::new(zstr_to_bytes(target)) {
-        let res = unsafe { libc::setlocale(libc::LC_CTYPE, c.as_ptr()) };
-        if res.is_null() && target.to_ascii_lowercase().contains("utf") {
-            let _ = unsafe { libc::setlocale(libc::LC_CTYPE, c"C.UTF-8".as_ptr()) };
+        let res = crate::sys::setlocale(libc::LC_CTYPE, Some(&c));
+        if res.is_none() && target.to_ascii_lowercase().contains("utf") {
+            let _ = crate::sys::setlocale(libc::LC_CTYPE, Some(c"C.UTF-8"));
         }
     }
     *last = Some(target.to_string());
@@ -3150,14 +3110,7 @@ pub fn is_c_locale() -> bool {
     if !crate::options::is_set("multibyte") {
         return true;
     }
-    let cs = unsafe {
-        let p = libc::nl_langinfo(libc::CODESET);
-        if p.is_null() {
-            ""
-        } else {
-            std::ffi::CStr::from_ptr(p).to_str().unwrap_or("")
-        }
-    };
+    let cs = crate::sys::codeset();
     !cs.eq_ignore_ascii_case("UTF-8") && !cs.eq_ignore_ascii_case("UTF8")
 }
 

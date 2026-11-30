@@ -171,8 +171,8 @@ fn main() {
         }
     };
 
-    let tty_in = unsafe { libc::isatty(0) == 1 };
-    let tty_err = unsafe { libc::isatty(2) == 1 };
+    let tty_in = meowsh::sys::isatty(0);
+    let tty_err = meowsh::sys::isatty(2);
     let interactive = args
         .interactive
         .unwrap_or(args.command.is_none() && args.script.is_none() && tty_in && tty_err);
@@ -315,7 +315,7 @@ fn main() {
 fn open_script(path: &str) -> Result<i32, i32> {
     let c = std::ffi::CString::new(path).map_err(|_| libc::EINVAL)?;
     let errno = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    let fd = meowsh::sys::open(&c, libc::O_RDONLY | libc::O_CLOEXEC, 0);
     if fd < 0 {
         return Err(errno());
     }
@@ -328,35 +328,33 @@ fn open_script(path: &str) -> Result<i32, i32> {
 }
 
 fn init_job_control() {
-    unsafe {
-        let fd = libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 10);
-        if fd < 0 {
-            return;
-        }
-        // Wait until the shell is in the foreground before taking over.
-        loop {
-            let fg = libc::tcgetpgrp(fd);
-            let me = libc::getpgrp();
-            if fg < 0 || fg == me {
-                break;
-            }
-            libc::kill(-me, libc::SIGTTIN);
-        }
-        libc::signal(libc::SIGTTOU, libc::SIG_IGN);
-        let pid = libc::getpid();
-        libc::setpgid(pid, pid);
-        let pgid = libc::getpgrp();
-        if libc::tcsetpgrp(fd, pgid) != 0 {
-            libc::close(fd);
-            return;
-        }
-        TTY_FD.store(fd, Ordering::SeqCst);
-        with_shell(|s| {
-            s.job_control = true;
-            s.shell_pgid = pgid;
-            options::set_in(s, "monitor", true);
-        });
+    let fd = meowsh::sys::dup_high(0);
+    if fd < 0 {
+        return;
     }
+    // Wait until the shell is in the foreground before taking over.
+    loop {
+        let fg = meowsh::sys::tcgetpgrp(fd);
+        let me = meowsh::sys::getpgrp();
+        if fg < 0 || fg == me {
+            break;
+        }
+        meowsh::sys::kill(-me, libc::SIGTTIN);
+    }
+    meowsh::sys::ignore_signal(libc::SIGTTOU);
+    let pid = std::process::id() as i32;
+    meowsh::sys::setpgid(pid, pid);
+    let pgid = meowsh::sys::getpgrp();
+    if meowsh::sys::tcsetpgrp(fd, pgid) != 0 {
+        meowsh::sys::close(fd);
+        return;
+    }
+    TTY_FD.store(fd, Ordering::SeqCst);
+    with_shell(|s| {
+        s.job_control = true;
+        s.shell_pgid = pgid;
+        options::set_in(s, "monitor", true);
+    });
 }
 
 fn source_startup_files(login: bool, interactive: bool) {

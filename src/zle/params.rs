@@ -194,11 +194,7 @@ fn register_name(n: usize) -> String {
 }
 
 fn pending(z: &Zle) -> usize {
-    let mut n: libc::c_int = 0;
-    unsafe {
-        libc::ioctl(z.fd, libc::FIONREAD, &mut n);
-    }
-    z.unget.len() + n.max(0) as usize
+    z.unget.len() + crate::sys::pending_input(z.fd).max(0) as usize
 }
 
 fn killring(z: &mut Zle) -> Vec<String> {

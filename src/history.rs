@@ -337,8 +337,7 @@ fn open_locked(path: &str) -> std::io::Result<std::fs::File> {
         .truncate(false)
         .mode(0o600)
         .open(path)?;
-    // SAFETY: the descriptor is open; the lock goes with it when it closes.
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+    if crate::sys::flock(f.as_raw_fd(), libc::LOCK_EX) != 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(f)

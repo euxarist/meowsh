@@ -38,15 +38,10 @@ fn raw_and_string(f: &StatFmt<'_>, raw: String, string: impl FnOnce() -> String)
 
 // The user or group name, or the number when it has none.
 fn id_name(id: u32, group: bool) -> String {
-    // SAFETY: the returned record is read before any other lookup.
-    let name = unsafe {
-        if group {
-            let g = libc::getgrgid(id);
-            (!g.is_null()).then(|| std::ffi::CStr::from_ptr((*g).gr_name).to_bytes().to_vec())
-        } else {
-            let p = libc::getpwuid(id);
-            (!p.is_null()).then(|| std::ffi::CStr::from_ptr((*p).pw_name).to_bytes().to_vec())
-        }
+    let name = if group {
+        crate::sys::group_name(id)
+    } else {
+        crate::sys::getpwuid(id).and_then(|p| p.name)
     };
     match name {
         Some(n) => bytes_to_zstr(&n),
@@ -103,31 +98,19 @@ fn format_mode(mode: libc::mode_t) -> String {
 }
 
 fn format_time(sec: i64, gmt: bool, fmt: &str) -> String {
-    // The platform's time_t: 32 bits on some targets.
-    let t = sec as _;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let ok = unsafe {
-        if gmt {
-            !libc::gmtime_r(&t, &mut tm).is_null()
-        } else {
-            !libc::localtime_r(&t, &mut tm).is_null()
-        }
+    let tm = if gmt {
+        crate::sys::gmtime(sec)
+    } else {
+        crate::sys::localtime(sec)
     };
-    if !ok {
+    let Some(tm) = tm else {
         return sec.to_string();
-    }
+    };
     let Ok(cfmt) = CString::new(zstr_to_bytes(fmt)) else {
         return sec.to_string();
     };
     let mut buf = [0u8; 256];
-    let n = unsafe {
-        libc::strftime(
-            buf.as_mut_ptr() as *mut libc::c_char,
-            buf.len(),
-            cfmt.as_ptr(),
-            &tm,
-        )
-    };
+    let n = crate::sys::strftime(&mut buf, &cfmt, &tm);
     if n == 0 {
         return String::new();
     }
