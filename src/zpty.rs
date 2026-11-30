@@ -25,44 +25,28 @@ fn with_cmds<R>(f: impl FnOnce(&mut Vec<PtyCmd>) -> R) -> R {
 
 // A master/slave pseudo-terminal pair: (master fd, slave path).
 fn open_pty() -> Option<(i32, std::ffi::CString)> {
-    unsafe {
-        let mut m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-        if m < 0 {
-            return None;
-        }
-        // Keep the master out of 0..=2 and closed on exec so children do
-        // not clobber stdio or inherit it.
-        let hi = libc::fcntl(m, libc::F_DUPFD_CLOEXEC, 10);
-        if hi >= 0 {
-            libc::close(m);
-            m = hi;
-        } else {
-            libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC);
-        }
-        if libc::grantpt(m) != 0 || libc::unlockpt(m) != 0 {
-            libc::close(m);
-            return None;
-        }
-        #[cfg(target_os = "linux")]
-        let name = {
-            let mut buf = [0 as libc::c_char; 128];
-            if libc::ptsname_r(m, buf.as_mut_ptr(), buf.len()) != 0 {
-                libc::close(m);
-                return None;
-            }
-            std::ffi::CStr::from_ptr(buf.as_ptr()).to_owned()
-        };
-        #[cfg(not(target_os = "linux"))]
-        let name = {
-            let ptr = libc::ptsname(m);
-            if ptr.is_null() {
-                libc::close(m);
-                return None;
-            }
-            std::ffi::CStr::from_ptr(ptr).to_owned()
-        };
-        Some((m, name))
+    let mut m = crate::sys::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+    if m < 0 {
+        return None;
     }
+    // Keep the master out of 0..=2 and closed on exec so children do
+    // not clobber stdio or inherit it.
+    let hi = crate::sys::dup_high(m);
+    if hi >= 0 {
+        crate::sys::close(m);
+        m = hi;
+    } else {
+        crate::sys::set_cloexec(m);
+    }
+    if crate::sys::grantpt(m) != 0 || crate::sys::unlockpt(m) != 0 {
+        crate::sys::close(m);
+        return None;
+    }
+    let Some(name) = crate::sys::ptsname(m) else {
+        crate::sys::close(m);
+        return None;
+    };
+    Some((m, name))
 }
 
 fn new_cmd(name: &str, args: &[String], echo: bool, nblock: bool) -> i32 {
@@ -81,43 +65,36 @@ fn new_cmd(name: &str, args: &[String], echo: bool, nblock: bool) -> i32 {
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         builtin_err("zpty", &format!("can't create pty command {}", name));
-        unsafe {
-            libc::close(master);
-        }
+        crate::sys::close(master);
         return 1;
     }
     if pid == 0 {
-        unsafe {
-            libc::setsid();
-            let slave = libc::open(slave_name.as_ptr(), libc::O_RDWR);
-            if slave < 0 {
-                libc::_exit(1);
+        crate::sys::setsid();
+        let slave = crate::sys::open(&slave_name, libc::O_RDWR, 0);
+        if slave < 0 {
+            crate::sys::exit_now(1);
+        }
+        crate::sys::set_controlling_tty(slave);
+        if !echo {
+            if let Some(mut t) = crate::sys::tcgetattr(slave) {
+                t.c_lflag &= !libc::ECHO;
+                crate::sys::tcsetattr(slave, libc::TCSANOW, &t);
             }
-            libc::ioctl(slave, libc::TIOCSCTTY as _, 0);
-            if !echo {
-                let mut t: libc::termios = std::mem::zeroed();
-                if libc::tcgetattr(slave, &mut t) == 0 {
-                    t.c_lflag &= !libc::ECHO;
-                    libc::tcsetattr(slave, libc::TCSANOW, &t);
-                }
-            }
-            libc::dup2(slave, 0);
-            libc::dup2(slave, 1);
-            libc::dup2(slave, 2);
-            if slave > 2 {
-                libc::close(slave);
-            }
-            if master > 2 {
-                libc::close(master);
-            }
+        }
+        crate::sys::dup2(slave, 0);
+        crate::sys::dup2(slave, 1);
+        crate::sys::dup2(slave, 2);
+        if slave > 2 {
+            crate::sys::close(slave);
+        }
+        if master > 2 {
+            crate::sys::close(master);
         }
         // Drop inherited pty masters so the child cannot close or signal them.
         with_cmds(|c| {
             for p in c.drain(..) {
                 if p.fd > 2 {
-                    unsafe {
-                        libc::close(p.fd);
-                    }
+                    crate::sys::close(p.fd);
                 }
             }
         });
@@ -135,7 +112,7 @@ fn new_cmd(name: &str, args: &[String], echo: bool, nblock: bool) -> i32 {
     // Wait for the child's sync byte.
     let mut b = [0u8; 1];
     loop {
-        let r = unsafe { libc::read(master, b.as_mut_ptr() as *mut libc::c_void, 1) };
+        let r = crate::sys::read(master, &mut b);
         if r == 1
             || (r < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted)
             || r == 0
@@ -144,10 +121,7 @@ fn new_cmd(name: &str, args: &[String], echo: bool, nblock: bool) -> i32 {
         }
     }
     if nblock {
-        unsafe {
-            let fl = libc::fcntl(master, libc::F_GETFL);
-            libc::fcntl(master, libc::F_SETFL, fl | libc::O_NONBLOCK);
-        }
+        crate::sys::set_nonblocking(master);
     }
     with_cmds(|c| {
         c.insert(
@@ -177,7 +151,7 @@ fn check(cmd: &mut PtyCmd) {
         events: libc::POLLIN,
         revents: 0,
     };
-    if unsafe { libc::poll(&mut pfd, 1, 0) } <= 0 {
+    if crate::sys::poll(std::slice::from_mut(&mut pfd), 0) <= 0 {
         return;
     }
     if pfd.revents & libc::POLLIN != 0 {
@@ -187,12 +161,9 @@ fn check(cmd: &mut PtyCmd) {
 }
 
 fn delete(cmd: PtyCmd) {
-    unsafe {
-        libc::close(cmd.fd);
-        libc::kill(-cmd.pid, libc::SIGHUP);
-        let mut st = 0;
-        libc::waitpid(cmd.pid, &mut st, libc::WNOHANG);
-    }
+    crate::sys::close(cmd.fd);
+    crate::sys::kill(-cmd.pid, libc::SIGHUP);
+    crate::sys::waitpid(cmd.pid, libc::WNOHANG);
 }
 
 /// Removes every pty command (on shell exit).
@@ -233,7 +204,9 @@ fn read(name: &str, args: &[String], noblock: bool, mustmatch: bool) -> i32 {
                 events: libc::POLLIN,
                 revents: 0,
             };
-            if unsafe { libc::poll(&mut pfd, 1, 0) } <= 0 || pfd.revents & libc::POLLIN == 0 {
+            if crate::sys::poll(std::slice::from_mut(&mut pfd), 0) <= 0
+                || pfd.revents & libc::POLLIN == 0
+            {
                 break;
             }
         }
@@ -249,7 +222,7 @@ fn read(name: &str, args: &[String], noblock: bool, mustmatch: bool) -> i32 {
             }
         }
         let mut b = [0u8; 1];
-        let r = unsafe { libc::read(fd, b.as_mut_ptr() as *mut libc::c_void, 1) };
+        let r = crate::sys::read(fd, &mut b);
         last_ret = r;
         if r == 1 {
             buf.push(b[0]);
@@ -279,7 +252,7 @@ fn read(name: &str, args: &[String], noblock: bool, mustmatch: bool) -> i32 {
                         events: libc::POLLIN,
                         revents: 0,
                     };
-                    let pr = unsafe { libc::poll(&mut pfd, 1, -1) };
+                    let pr = crate::sys::poll(std::slice::from_mut(&mut pfd), -1);
                     if pr < 0 {
                         let pe = std::io::Error::last_os_error();
                         if pe.kind() != std::io::ErrorKind::Interrupted {
@@ -331,7 +304,7 @@ fn write_cmd(name: &str, args: &[String], nonl: bool) -> i32 {
         let mut v = Vec::new();
         let mut b = [0u8; 4096];
         loop {
-            let n = unsafe { libc::read(0, b.as_mut_ptr() as *mut libc::c_void, b.len()) };
+            let n = crate::sys::read(0, &mut b);
             if n <= 0 {
                 break;
             }

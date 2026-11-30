@@ -162,22 +162,10 @@ fn assoc(it: impl Iterator<Item = (String, String)>) -> Value {
 
 fn user_dirs() -> Vec<(String, String)> {
     let mut out = Vec::new();
-    unsafe {
-        libc::setpwent();
-        loop {
-            let pw = libc::getpwent();
-            if pw.is_null() {
-                break;
-            }
-            let name = std::ffi::CStr::from_ptr((*pw).pw_name)
-                .to_string_lossy()
-                .into_owned();
-            let dir = std::ffi::CStr::from_ptr((*pw).pw_dir)
-                .to_string_lossy()
-                .into_owned();
-            out.push((name, dir));
-        }
-        libc::endpwent();
+    for pw in crate::sys::passwd_entries() {
+        let name = String::from_utf8_lossy(&pw.name.unwrap_or_default()).into_owned();
+        let dir = String::from_utf8_lossy(&pw.dir.unwrap_or_default()).into_owned();
+        out.push((name, dir));
     }
     out
 }

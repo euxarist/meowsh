@@ -25,9 +25,7 @@ fn job_control() -> bool {
 fn give_terminal_to(pgid: i32) {
     let fd = TTY_FD.load(Ordering::SeqCst);
     if fd >= 0 {
-        unsafe {
-            libc::tcsetpgrp(fd, pgid);
-        }
+        crate::sys::tcsetpgrp(fd, pgid);
     }
 }
 
@@ -111,14 +109,8 @@ pub fn job_update_status(pid: i32, status: i32) {
 /// With `notify`, finished jobs are reported and forgotten.
 pub fn reap_jobs(notify: bool) {
     loop {
-        let mut status = 0;
-        let pid = unsafe {
-            libc::waitpid(
-                -1,
-                &mut status,
-                libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
-            )
-        };
+        let (pid, status) =
+            crate::sys::waitpid(-1, libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED);
         if pid <= 0 {
             break;
         }
@@ -201,8 +193,7 @@ pub fn reap_jobs(notify: bool) {
 // is 128 plus the signal (Err).
 fn wait_interruptible(pid: i32) -> Result<i32, i32> {
     loop {
-        let mut status = 0;
-        let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        let (r, status) = crate::sys::waitpid(pid, libc::WNOHANG);
         if r == pid {
             return Ok(status);
         }
@@ -219,8 +210,7 @@ fn wait_interruptible(pid: i32) -> Result<i32, i32> {
 
 fn waitpid_retry(pid: i32, flags: i32) -> Option<i32> {
     loop {
-        let mut status = 0;
-        let r = unsafe { libc::waitpid(pid, &mut status, flags) };
+        let (r, status) = crate::sys::waitpid(pid, flags);
         if r == pid {
             return Some(status);
         }
@@ -659,14 +649,12 @@ pub fn hup_jobs() {
     });
     let mut n = 0;
     for (pgid, stopped) in &groups {
-        unsafe {
-            // Stopped jobs are hung up too, but zsh counts only running ones.
-            if libc::killpg(*pgid, libc::SIGHUP) == 0 && !*stopped {
-                n += 1;
-            }
-            if *stopped {
-                libc::killpg(*pgid, libc::SIGCONT);
-            }
+        // Stopped jobs are hung up too, but zsh counts only running ones.
+        if crate::sys::killpg(*pgid, libc::SIGHUP) == 0 && !*stopped {
+            n += 1;
+        }
+        if *stopped {
+            crate::sys::killpg(*pgid, libc::SIGCONT);
         }
     }
     if n > 0 {
@@ -893,9 +881,7 @@ pub fn builtin_fg(args: &[String]) -> i32 {
     }
     set_job_running(id);
     give_terminal_to(pgid);
-    unsafe {
-        libc::kill(-pgid, libc::SIGCONT);
-    }
+    crate::sys::kill(-pgid, libc::SIGCONT);
     wait_job_foreground(id)
 }
 
@@ -916,9 +902,7 @@ pub fn builtin_bg(args: &[String]) -> i32 {
         Err(st) => return st,
     };
     set_job_running(id);
-    unsafe {
-        libc::kill(-pgid, libc::SIGCONT);
-    }
+    crate::sys::kill(-pgid, libc::SIGCONT);
     out(&format!("[{}]+ {} &\n", id, text));
     0
 }

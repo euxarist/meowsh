@@ -224,6 +224,504 @@ pub fn with_stderr_silenced<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+// ---- libc calls ------------------------------------------------------------
+//
+// One safe function per libc call the shell makes, so the callers hold no
+// `unsafe`. Each returns what the C function returns and leaves errno as
+// the call set it, so `io::Error::last_os_error()` still works right
+// after. The shell is single-threaded, which is what makes the calls that
+// hand back static storage (getpwnam, setlocale, strerror, ttyname) sound.
+
+use std::ffi::{CStr, CString};
+
+/// One read(2): the byte count, 0 at end of file, or -1 with errno set.
+pub fn read(fd: i32, buf: &mut [u8]) -> isize {
+    // SAFETY: buf is valid for writes of buf.len() bytes.
+    unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) }
+}
+
+/// One write(2): the byte count, or -1 with errno set.
+pub fn write(fd: i32, buf: &[u8]) -> isize {
+    // SAFETY: buf is valid for reads of buf.len() bytes.
+    unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) }
+}
+
+pub fn open(path: &CStr, flags: i32, mode: u32) -> i32 {
+    // SAFETY: path is NUL-terminated.
+    unsafe { libc::open(path.as_ptr(), flags, mode as libc::c_uint) }
+}
+
+pub fn dup(fd: i32) -> i32 {
+    unsafe { libc::dup(fd) }
+}
+
+pub fn dup2(src: i32, dst: i32) -> i32 {
+    unsafe { libc::dup2(src, dst) }
+}
+
+/// Duplicates `fd` to the lowest free descriptor >= 10 that stays open
+/// across exec.
+pub fn dup_high_inherit(fd: i32) -> i32 {
+    unsafe { libc::fcntl(fd, libc::F_DUPFD, 10) }
+}
+
+/// Makes `fd` stay open across exec.
+pub fn clear_cloexec(fd: i32) {
+    unsafe {
+        libc::fcntl(fd, libc::F_SETFD, 0);
+    }
+}
+
+pub fn fd_is_open(fd: i32) -> bool {
+    unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+}
+
+pub fn set_nonblocking(fd: i32) {
+    unsafe {
+        let fl = libc::fcntl(fd, libc::F_GETFL);
+        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+    }
+}
+
+pub fn lseek(fd: i32, offset: i64, whence: i32) -> i64 {
+    unsafe { libc::lseek(fd, offset as libc::off_t, whence) as i64 }
+}
+
+pub fn isatty(fd: i32) -> bool {
+    unsafe { libc::isatty(fd) == 1 }
+}
+
+pub fn poll(fds: &mut [libc::pollfd], timeout: i32) -> i32 {
+    // SAFETY: fds is valid for fds.len() entries.
+    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) }
+}
+
+/// The number of bytes waiting to be read on `fd`; 0 if it cannot be told.
+pub fn pending_input(fd: i32) -> i32 {
+    let mut n: libc::c_int = 0;
+    // SAFETY: FIONREAD stores one int.
+    unsafe {
+        libc::ioctl(fd, libc::FIONREAD as _, &mut n);
+    }
+    n
+}
+
+pub fn winsize(fd: i32) -> Option<libc::winsize> {
+    // SAFETY: winsize is plain integers, and TIOCGWINSZ fills one.
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        (libc::ioctl(fd, libc::TIOCGWINSZ as _, &mut ws) == 0).then_some(ws)
+    }
+}
+
+pub fn flock(fd: i32, op: i32) -> i32 {
+    unsafe { libc::flock(fd, op) }
+}
+
+/// fcntl() with a record lock: `cmd` is F_SETLK, F_SETLKW or F_GETLK.
+pub fn fcntl_lock(fd: i32, cmd: i32, lock: &mut libc::flock) -> i32 {
+    // SAFETY: lock is a live flock, which is what these commands take.
+    unsafe { libc::fcntl(fd, cmd, lock as *mut libc::flock) }
+}
+
+/// An all-zero flock, for the caller to fill in.
+pub fn zeroed_flock() -> libc::flock {
+    // SAFETY: flock is plain integers.
+    unsafe { std::mem::zeroed() }
+}
+
+/// mkstemp() on a NUL-terminated template, which it rewrites in place.
+pub fn mkstemp(template: &mut [u8]) -> i32 {
+    if template.last() != Some(&0) {
+        return -1;
+    }
+    // SAFETY: template is NUL-terminated and writable.
+    unsafe { libc::mkstemp(template.as_mut_ptr().cast()) }
+}
+
+pub fn access(path: &CStr, mode: i32) -> bool {
+    unsafe { libc::access(path.as_ptr(), mode) == 0 }
+}
+
+pub fn chdir(path: &CStr) -> i32 {
+    unsafe { libc::chdir(path.as_ptr()) }
+}
+
+// ---- terminals ---------------------------------------------------------------
+
+pub fn tcgetattr(fd: i32) -> Option<libc::termios> {
+    // SAFETY: termios is plain integers, and tcgetattr fills one.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        (libc::tcgetattr(fd, &mut t) == 0).then_some(t)
+    }
+}
+
+pub fn tcsetattr(fd: i32, action: i32, t: &libc::termios) -> i32 {
+    unsafe { libc::tcsetattr(fd, action, t) }
+}
+
+pub fn tcgetpgrp(fd: i32) -> i32 {
+    unsafe { libc::tcgetpgrp(fd) }
+}
+
+pub fn tcsetpgrp(fd: i32, pgid: i32) -> i32 {
+    unsafe { libc::tcsetpgrp(fd, pgid) }
+}
+
+pub fn ttyname(fd: i32) -> Option<String> {
+    // SAFETY: a non-null result is a NUL-terminated string, copied here
+    // before anything else can call ttyname().
+    unsafe {
+        let p = libc::ttyname(fd);
+        (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
+    }
+}
+
+pub fn posix_openpt(flags: i32) -> i32 {
+    unsafe { libc::posix_openpt(flags) }
+}
+
+pub fn grantpt(fd: i32) -> i32 {
+    unsafe { libc::grantpt(fd) }
+}
+
+pub fn unlockpt(fd: i32) -> i32 {
+    unsafe { libc::unlockpt(fd) }
+}
+
+/// The path of the slave side of the pty master `fd`.
+pub fn ptsname(fd: i32) -> Option<CString> {
+    #[cfg(target_os = "linux")]
+    // SAFETY: ptsname_r writes a NUL-terminated name within buf.
+    unsafe {
+        let mut buf = [0 as libc::c_char; 128];
+        (libc::ptsname_r(fd, buf.as_mut_ptr(), buf.len()) == 0)
+            .then(|| CStr::from_ptr(buf.as_ptr()).to_owned())
+    }
+    #[cfg(not(target_os = "linux"))]
+    // SAFETY: a non-null result is a NUL-terminated string, copied here.
+    unsafe {
+        let p = libc::ptsname(fd);
+        (!p.is_null()).then(|| CStr::from_ptr(p).to_owned())
+    }
+}
+
+/// Makes the terminal `fd` the controlling terminal of this session.
+pub fn set_controlling_tty(fd: i32) -> i32 {
+    unsafe { libc::ioctl(fd, libc::TIOCSCTTY as _, 0) }
+}
+
+// ---- processes ---------------------------------------------------------------
+
+pub fn getppid() -> i32 {
+    unsafe { libc::getppid() }
+}
+
+pub fn getpgrp() -> i32 {
+    unsafe { libc::getpgrp() }
+}
+
+pub fn setpgid(pid: i32, pgid: i32) -> i32 {
+    unsafe { libc::setpgid(pid, pgid) }
+}
+
+pub fn setsid() -> i32 {
+    unsafe { libc::setsid() }
+}
+
+pub fn kill(pid: i32, sig: i32) -> i32 {
+    unsafe { libc::kill(pid, sig) }
+}
+
+pub fn killpg(pgid: i32, sig: i32) -> i32 {
+    unsafe { libc::killpg(pgid, sig) }
+}
+
+pub fn ignore_signal(sig: i32) {
+    unsafe {
+        libc::signal(sig, libc::SIG_IGN);
+    }
+}
+
+/// waitpid(): what it returned, and the wait status it stored.
+pub fn waitpid(pid: i32, flags: i32) -> (i32, i32) {
+    let mut status = 0;
+    // SAFETY: status is a live int.
+    let r = unsafe { libc::waitpid(pid, &mut status, flags) };
+    (r, status)
+}
+
+/// Ends the process at once: no atexit handlers, no buffers flushed.
+pub fn exit_now(status: i32) -> ! {
+    unsafe { libc::_exit(status) }
+}
+
+/// Sets the file mode creation mask and returns the previous one.
+pub fn umask(mask: u32) -> u32 {
+    unsafe { libc::umask(mask as libc::mode_t) as u32 }
+}
+
+pub fn getrusage(who: i32) -> libc::rusage {
+    // SAFETY: rusage is plain integers, and getrusage fills one.
+    unsafe {
+        let mut r: libc::rusage = std::mem::zeroed();
+        libc::getrusage(who, &mut r);
+        r
+    }
+}
+
+pub fn getrlimit(resource: i32) -> Option<libc::rlimit> {
+    // SAFETY: rlimit is plain integers, and getrlimit fills one.
+    unsafe {
+        let mut lim: libc::rlimit = std::mem::zeroed();
+        (libc::getrlimit(resource as _, &mut lim) == 0).then_some(lim)
+    }
+}
+
+pub fn setrlimit(resource: i32, lim: &libc::rlimit) -> i32 {
+    unsafe { libc::setrlimit(resource as _, lim) }
+}
+
+// ---- users and groups --------------------------------------------------------
+
+pub fn getuid() -> u32 {
+    unsafe { libc::getuid() }
+}
+
+pub fn geteuid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+pub fn getgid() -> u32 {
+    unsafe { libc::getgid() }
+}
+
+pub fn getegid() -> u32 {
+    unsafe { libc::getegid() }
+}
+
+pub fn setuid(id: u32) -> i32 {
+    unsafe { libc::setuid(id) }
+}
+
+pub fn seteuid(id: u32) -> i32 {
+    unsafe { libc::seteuid(id) }
+}
+
+pub fn setgid(id: u32) -> i32 {
+    unsafe { libc::setgid(id) }
+}
+
+pub fn setegid(id: u32) -> i32 {
+    unsafe { libc::setegid(id) }
+}
+
+/// A password database entry. `name` and `dir` are None where the entry
+/// has a null pointer.
+pub struct Passwd {
+    pub name: Option<Vec<u8>>,
+    pub dir: Option<Vec<u8>>,
+    pub uid: u32,
+}
+
+// SAFETY (caller): pw is null or points at a passwd whose strings are
+// null or NUL-terminated.
+unsafe fn passwd_from(pw: *const libc::passwd) -> Option<Passwd> {
+    if pw.is_null() {
+        return None;
+    }
+    let copy =
+        |p: *const libc::c_char| (!p.is_null()).then(|| CStr::from_ptr(p).to_bytes().to_vec());
+    Some(Passwd {
+        name: copy((*pw).pw_name),
+        dir: copy((*pw).pw_dir),
+        uid: (*pw).pw_uid,
+    })
+}
+
+pub fn getpwnam(name: &CStr) -> Option<Passwd> {
+    // SAFETY: the entry is copied before anything else can overwrite it.
+    unsafe { passwd_from(libc::getpwnam(name.as_ptr())) }
+}
+
+pub fn getpwuid(uid: u32) -> Option<Passwd> {
+    // SAFETY: the entry is copied before anything else can overwrite it.
+    unsafe { passwd_from(libc::getpwuid(uid)) }
+}
+
+/// Every entry in the password database.
+pub fn passwd_entries() -> Vec<Passwd> {
+    let mut out = Vec::new();
+    // SAFETY: each entry is copied before the next getpwent().
+    unsafe {
+        libc::setpwent();
+        while let Some(pw) = passwd_from(libc::getpwent()) {
+            out.push(pw);
+        }
+        libc::endpwent();
+    }
+    out
+}
+
+/// The ID of the group called `name`.
+pub fn group_gid(name: &CStr) -> Option<u32> {
+    // SAFETY: a non-null result points at a live group entry.
+    unsafe {
+        let gr = libc::getgrnam(name.as_ptr());
+        (!gr.is_null()).then(|| (*gr).gr_gid)
+    }
+}
+
+/// The name of the group with ID `gid`.
+pub fn group_name(gid: u32) -> Option<Vec<u8>> {
+    // SAFETY: a non-null result points at a live group entry, whose name
+    // is copied here.
+    unsafe {
+        let gr = libc::getgrgid(gid);
+        (!gr.is_null() && !(*gr).gr_name.is_null())
+            .then(|| CStr::from_ptr((*gr).gr_name).to_bytes().to_vec())
+    }
+}
+
+// ---- locale, time and the rest ----------------------------------------------
+
+/// The system's message for `errno`.
+pub fn strerror(errno: i32) -> String {
+    // SAFETY: a non-null result is a NUL-terminated string, copied here.
+    unsafe {
+        let p = libc::strerror(errno);
+        if p.is_null() {
+            return format!("error {}", errno);
+        }
+        CStr::from_ptr(p).to_string_lossy().into_owned()
+    }
+}
+
+/// setlocale(): sets `category` to `name`, or only queries it when `name`
+/// is None. The locale now in effect, or None if the call failed.
+pub fn setlocale(category: i32, name: Option<&CStr>) -> Option<CString> {
+    // SAFETY: a non-null result is a NUL-terminated string, copied here.
+    unsafe {
+        let p = libc::setlocale(category, name.map_or(std::ptr::null(), CStr::as_ptr));
+        (!p.is_null()).then(|| CStr::from_ptr(p).to_owned())
+    }
+}
+
+/// The character set of the current LC_CTYPE, such as "UTF-8".
+pub fn codeset() -> String {
+    // SAFETY: a non-null result is a NUL-terminated string, copied here.
+    unsafe {
+        let p = libc::nl_langinfo(libc::CODESET);
+        if p.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(p).to_str().unwrap_or("").to_string()
+        }
+    }
+}
+
+pub fn strcoll(a: &CStr, b: &CStr) -> i32 {
+    unsafe { libc::strcoll(a.as_ptr(), b.as_ptr()) }
+}
+
+// The libc crate does not declare tzset().
+extern "C" {
+    #[link_name = "tzset"]
+    fn c_tzset();
+}
+
+pub fn tzset() {
+    unsafe { c_tzset() }
+}
+
+/// An all-zero broken-down time, for the caller to fill in.
+pub fn zeroed_tm() -> libc::tm {
+    // SAFETY: tm is integers and a zone-name pointer, for which null is
+    // a valid value.
+    unsafe { std::mem::zeroed() }
+}
+
+pub fn localtime(t: i64) -> Option<libc::tm> {
+    // The platform's time_t, which libc no longer lets 32-bit musl name.
+    let t = t as _;
+    let mut tm = zeroed_tm();
+    // SAFETY: both pointers refer to live locals.
+    (!unsafe { libc::localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
+}
+
+pub fn gmtime(t: i64) -> Option<libc::tm> {
+    let t = t as _;
+    let mut tm = zeroed_tm();
+    // SAFETY: both pointers refer to live locals.
+    (!unsafe { libc::gmtime_r(&t, &mut tm) }.is_null()).then_some(tm)
+}
+
+pub fn mktime(tm: &mut libc::tm) -> i64 {
+    unsafe { libc::mktime(tm) as i64 }
+}
+
+/// strftime() into `buf`: the number of bytes written, not counting the
+/// NUL, or 0 if the result did not fit.
+pub fn strftime(buf: &mut [u8], fmt: &CStr, tm: &libc::tm) -> usize {
+    // SAFETY: buf is valid for buf.len() bytes and fmt is NUL-terminated.
+    unsafe { libc::strftime(buf.as_mut_ptr().cast(), buf.len(), fmt.as_ptr(), tm) }
+}
+
+/// strptime(): the number of bytes of `input` it consumed, or None if
+/// the input did not match `fmt`.
+pub fn strptime(input: &CStr, fmt: &CStr, tm: &mut libc::tm) -> Option<usize> {
+    // SAFETY: both strings are NUL-terminated, and a non-null result
+    // points into `input`.
+    unsafe {
+        let end = libc::strptime(input.as_ptr(), fmt.as_ptr(), tm);
+        (!end.is_null()).then(|| end.offset_from(input.as_ptr()) as usize)
+    }
+}
+
+/// The host name, or an empty string if it cannot be read.
+pub fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes within buf; the last byte stays NUL.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) } != 0 {
+        return String::new();
+    }
+    CStr::from_bytes_until_nul(&buf)
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Four bytes from the system's random source.
+pub fn random_u32() -> u32 {
+    let mut b = [0u8; 4];
+    // SAFETY: b is valid for four bytes.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::getrandom(b.as_mut_ptr().cast(), 4, 0);
+    }
+    #[cfg(not(target_os = "linux"))]
+    unsafe {
+        libc::arc4random_buf(b.as_mut_ptr().cast(), 4);
+    }
+    u32::from_ne_bytes(b)
+}
+
+pub fn rand() -> i32 {
+    unsafe { libc::rand() }
+}
+
+pub fn seed48(seed: &mut [u16; 3]) {
+    // SAFETY: seed48 reads three shorts.
+    unsafe {
+        libc::seed48(seed.as_mut_ptr());
+    }
+}
+
+pub fn erand48(seed: &mut [u16; 3]) -> f64 {
+    // SAFETY: erand48 reads and updates three shorts.
+    unsafe { libc::erand48(seed.as_mut_ptr()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

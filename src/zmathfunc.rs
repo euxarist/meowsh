@@ -217,17 +217,12 @@ pub fn call_string(name: &str, arg: &str) -> Option<Result<Num, String>> {
     // zsh's default seed check never skips this (do_init starts true), so
     // rand48() without a parameter reseeds from rand() on every call.
     if do_init {
-        // SAFETY: rand() has no preconditions; seed48() reads three
-        // unsigned shorts from `seed`, which has exactly three.
-        unsafe {
-            for s in seed.iter_mut() {
-                *s = libc::rand() as u16;
-            }
-            libc::seed48(seed.as_mut_ptr());
+        for s in seed.iter_mut() {
+            *s = crate::sys::rand() as u16;
         }
+        crate::sys::seed48(&mut seed);
     }
-    // SAFETY: erand48() reads and updates the three shorts of `seed`.
-    let d = unsafe { libc::erand48(seed.as_mut_ptr()) };
+    let d = crate::sys::erand48(&mut seed);
     if !arg.is_empty() {
         crate::shell::var_set(
             arg,

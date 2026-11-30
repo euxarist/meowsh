@@ -26,7 +26,7 @@ fn wait_input_notify(fd: i32) {
             events: libc::POLLIN,
             revents: 0,
         };
-        if unsafe { libc::poll(&mut pfd, 1, 50) } != 0 {
+        if crate::sys::poll(std::slice::from_mut(&mut pfd), 50) != 0 {
             break;
         }
         crate::jobs::reap_jobs(true);
@@ -63,7 +63,7 @@ pub fn run_fd(fd: i32, prompts: bool) -> i32 {
 
 /// The interactive read-eval loop with line editing and history.
 pub fn run_interactive() -> i32 {
-    if unsafe { libc::isatty(0) } == 1 {
+    if crate::sys::isatty(0) {
         return run_zle();
     }
     run_fd(0, true)

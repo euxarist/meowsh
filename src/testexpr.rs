@@ -64,7 +64,7 @@ fn is_binary(op: &str) -> bool {
 
 fn access(path: &str, mode: i32) -> bool {
     match CString::new(crate::shell::zstr_to_bytes(path)) {
-        Ok(c) => unsafe { libc::access(c.as_ptr(), mode) == 0 },
+        Ok(c) => crate::sys::access(&c, mode),
         Err(_) => false,
     }
 }
@@ -102,10 +102,10 @@ fn unary(op: &str, arg: &str) -> TResult {
         "-w" => access(arg, libc::W_OK),
         "-x" => access(arg, libc::X_OK),
         "-O" => meta()
-            .map(|m| m.uid() == unsafe { libc::geteuid() })
+            .map(|m| m.uid() == crate::sys::geteuid())
             .unwrap_or(false),
         "-G" => meta()
-            .map(|m| m.gid() == unsafe { libc::getegid() })
+            .map(|m| m.gid() == crate::sys::getegid())
             .unwrap_or(false),
         "-N" => meta()
             .map(|m| (m.mtime(), m.mtime_nsec()) >= (m.atime(), m.atime_nsec()))
@@ -115,7 +115,7 @@ fn unary(op: &str, arg: &str) -> TResult {
                 .trim()
                 .parse()
                 .map_err(|_| format!("{}: integer expression expected", arg))?;
-            unsafe { libc::isatty(fd) == 1 }
+            crate::sys::isatty(fd)
         }
         "-v" => var_is_set(arg),
         // -o option: whether the shell option is on.

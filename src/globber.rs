@@ -529,11 +529,10 @@ fn parse_quals_items(chars: &[(char, bool)]) -> Result<Quals, String> {
                     } else {
                         let cstr =
                             std::ffi::CString::new(name).map_err(|_| "unknown user".to_string())?;
-                        let pw = unsafe { libc::getpwnam(cstr.as_ptr()) };
-                        if pw.is_null() {
+                        let Some(pw) = crate::sys::getpwnam(&cstr) else {
                             return Err("unknown user".to_string());
-                        }
-                        unsafe { (*pw).pw_uid }
+                        };
+                        pw.uid
                     }
                 };
                 Test::Uid(uid)
@@ -557,17 +556,16 @@ fn parse_quals_items(chars: &[(char, bool)]) -> Result<Quals, String> {
                     } else {
                         let cstr = std::ffi::CString::new(name)
                             .map_err(|_| "unknown group".to_string())?;
-                        let gr = unsafe { libc::getgrnam(cstr.as_ptr()) };
-                        if gr.is_null() {
+                        let Some(gid) = crate::sys::group_gid(&cstr) else {
                             return Err("unknown group".to_string());
-                        }
-                        unsafe { (*gr).gr_gid }
+                        };
+                        gid
                     }
                 };
                 Test::Gid(gid)
             }
-            'U' => Test::Uid(unsafe { libc::geteuid() }),
-            'G' => Test::Gid(unsafe { libc::getegid() }),
+            'U' => Test::Uid(crate::sys::geteuid()),
+            'G' => Test::Gid(crate::sys::getegid()),
             '-' => {
                 follow = !follow;
                 continue;
