@@ -146,6 +146,9 @@ struct Term {
     caps: Vec<Option<String>>,
     am: bool,
     colours: i32,
+    // Whether the terminfo database has the type (zsh's tgetent found
+    // it), or there is no database to say.
+    known: bool,
 }
 
 thread_local! {
@@ -160,6 +163,7 @@ fn build(name: &str) -> Term {
         caps: vec![None; TC_COUNT],
         am: false,
         colours: 0,
+        known: false,
     };
     if name.is_empty() {
         t.flags = TERM_UNKNOWN;
@@ -184,6 +188,15 @@ fn build(name: &str) -> Term {
             .find_map(|tb| tb.iter().find(|(n, _)| n == cap))
             .map(|(_, v)| v.to_string());
     }
+    t.known = terminfo_path(name).is_some()
+        || ![
+            "/etc/terminfo",
+            "/lib/terminfo",
+            "/usr/share/terminfo",
+            "/usr/lib/terminfo",
+        ]
+        .iter()
+        .any(|d| std::path::Path::new(d).is_dir());
     // zsh takes colours from terminfo; the tables only guess them from
     // the name, which leaves terminals like foot at 8 colours.
     if let Some(ti) = read_terminfo(name) {
@@ -355,6 +368,21 @@ pub(super) fn tccan(cap: usize) -> bool {
 
 pub(super) fn hasam() -> bool {
     with(|t| t.am)
+}
+
+/// The text styles a prompt may use: bold, underline, standout, colour.
+/// As in zsh, none on a terminal type that is not known, and each only
+/// where the terminal has it (`TERM=dumb` has none).
+pub fn prompt_styles() -> [bool; 4] {
+    with(|t| {
+        let can = |cap: usize| t.known && t.caps[cap].is_some();
+        [
+            can(TCBOLDFACEBEG),
+            can(TCUNDERLINEBEG),
+            can(TCSTANDOUTBEG),
+            t.known && t.colours > 0,
+        ]
+    })
 }
 
 pub(super) fn tccolours() -> i32 {

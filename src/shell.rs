@@ -2119,6 +2119,7 @@ pub fn expand_prompt(s: &str) -> String {
         trunc: false,
         active_attrs: 0,
         unknown_attrs: 0b1_1111,
+        styles: crate::zle::refresh::refresh_term::prompt_styles(),
     };
     let mut out = String::new();
     while p.pos < p.f.len() {
@@ -2141,6 +2142,8 @@ struct Prompt {
     // and which bits are still unknown since the start of prompt expansion.
     active_attrs: u8,
     unknown_attrs: u8,
+    // Which of bold, underline, standout and colour the terminal has.
+    styles: [bool; 4],
 }
 
 // The longest named directory (HOME as ``) that starts `p`, for `~`.
@@ -2566,12 +2569,16 @@ impl Prompt {
                         (Some(n), 'F') => {
                             self.active_attrs |= 8;
                             self.unknown_attrs &= !8;
-                            out.push_str(&color_fg(&n));
+                            if self.styles[3] {
+                                out.push_str(&color_fg(&n));
+                            }
                         }
                         (Some(n), _) => {
                             self.active_attrs |= 16;
                             self.unknown_attrs &= !16;
-                            out.push_str(&color_bg(&n));
+                            if self.styles[3] {
+                                out.push_str(&color_bg(&n));
+                            }
                         }
                         (None, 'F') => self.set_attr(out, 8, false, "\x1b[39m"),
                         (None, _) => self.set_attr(out, 16, false, "\x1b[49m"),
@@ -2624,7 +2631,13 @@ impl Prompt {
 
     fn set_attr(&mut self, out: &mut String, bit: u8, on: bool, seq: &str) {
         let was_on = (self.active_attrs & bit) != 0;
-        if (self.unknown_attrs & bit) != 0 || was_on != on {
+        let style = match bit {
+            1 => 0,
+            2 => 1,
+            4 => 2,
+            _ => 3,
+        };
+        if self.styles[style] && ((self.unknown_attrs & bit) != 0 || was_on != on) {
             out.push_str(seq);
         }
         if on {
@@ -3130,6 +3143,7 @@ mod tests {
     fn test_expand_prompt_color_named() {
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         shell_init();
+        var_set("TERM", "xterm-256color", false);
         let s = expand_prompt("%F{red}x%f");
         assert!(s.contains("\x1b[31m"), "missing red SGR in {:?}", s);
         assert!(s.contains('x'));
@@ -3144,6 +3158,7 @@ mod tests {
     fn test_expand_prompt_color_numeric() {
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         shell_init();
+        var_set("TERM", "xterm-256color", false);
         let s = expand_prompt("%F{208}orange%f");
         assert!(s.contains("\x1b[38;5;208m"));
     }
@@ -3152,6 +3167,7 @@ mod tests {
     fn test_expand_prompt_bold_underline() {
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         shell_init();
+        var_set("TERM", "xterm-256color", false);
         let s = expand_prompt("%B%Utext%u%b");
         assert!(s.contains("\x1b[1m"));
         assert!(s.contains("\x1b[4m"));
