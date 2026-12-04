@@ -247,22 +247,31 @@ def sq(s):
     return "'" + s.replace("'", "'\\''") + "'"
 
 
-def build_driver(work, testdir, prep, tests, clean):
+def build_driver(work, testdir, path, prep, tests, clean):
     w = lambda name, data: open(os.path.join(work, name), "w", encoding="utf-8", errors="surrogateescape").write(data)
-    tmp = os.path.join(work, "tmp")
-    os.makedirs(tmp, exist_ok=True)
+    # As Test/ztst.zsh: the tree's roots, and a directory of its own for
+    # each test file to run in and keep its temporary files in.
+    root = os.path.dirname(testdir)
+    rundir = os.path.join(testdir, "rundirs.tmp", os.path.basename(path)[: -len(".ztst")])
+    shutil.rmtree(rundir, ignore_errors=True)
+    os.makedirs(rundir)
+    os.chmod(rundir, 0o755)
     lines = [
-        "ZTST_testdir=" + sq(testdir),
-        "ZTST_srcdir=" + sq(testdir),
-        "ZTST_exe=" + sq(os.path.join(os.path.dirname(testdir), "Src", "zsh")),
-        "ZTST_tmp=" + sq(tmp),
+        "ZTST_srcroot=" + sq(root),
+        "ZTST_objroot=" + sq(root),
+        "ZTST_zsh=" + sq(os.path.join(root, "Src", "zsh")),
+        "ZTST_comptest=" + sq(os.path.join(testdir, "comptest")),
+        "ZTST_testfile=" + sq(path),
+        "ZTST_rundir=" + sq(rundir),
+        "TMPPREFIX=$ZTST_rundir/zsh",
+        "module_path=( $ZTST_objroot/Test/Modules )",
         "ZTST_fd=8",
         # ztst.zsh's progress marker, which some tests call.
         "ZTST_hashmark() { :; }",
         "exec 8>/dev/null",
         # From Test/ztst.zsh: prints a UTF-8 locale, if there is one.
         "ZTST_find_UTF8() { print -r -- " + sq(utf8_locale()) + "; }",
-        "cd " + sq(testdir),
+        "cd $ZTST_rundir",
         "ZTST_work=" + sq(work),
     ]
     # As Test/ztst.zsh: autoload from the source tree's function dirs.
@@ -359,7 +368,7 @@ def run_file(meowsh, testdir, path, timeout, verbose):
                 os.remove(full)
     prep, tests, clean = parse(path)
     work = tempfile.mkdtemp(prefix="ztst.", dir=testdir)
-    build_driver(work, testdir, prep, tests, clean)
+    build_driver(work, testdir, path, prep, tests, clean)
     # A minimal environment, as the tests expect and so nothing of the
     # caller's leaks into results.
     env = {k: os.environ[k] for k in ("PATH", "USER", "LOGNAME") if k in os.environ}
@@ -492,9 +501,11 @@ def main():
                 rel = os.path.relpath(full, args.zsh_src)
                 os.makedirs(os.path.join(root, os.path.dirname(rel)), exist_ok=True)
                 shutil.copy(full, os.path.join(root, rel))
-                config.append(f"name={m.group(1)} modfile={rel} link=static auto=yes load=yes")
+                config.append((rel.count("/"), rel, f"name={m.group(1)} modfile={rel} link=static auto=yes load=yes"))
         with open(os.path.join(root, "config.modules"), "w") as f:
-            f.write("\n".join(sorted(config)) + "\n")
+            # In configure's order (Src/*.mdd, then Src/*/*.mdd): the test's
+            # preparation ends on the status of the last module's line.
+            f.write("\n".join(line for _, _, line in sorted(config)) + "\n")
         # Build features some tests check before running.
         with open(os.path.join(root, "config.h"), "w") as f:
             f.write("#define PATH_DEV_FD 1\n#define HAVE_FIFOS 1\n#define MULTIBYTE_SUPPORT 1\n")
@@ -510,9 +521,6 @@ def main():
                 env["LANG"] = "C"
                 env["TERM"] = "xterm-256color"
                 env["SHELL"] = zsh_bin
-                env["ZTST_testdir"] = testdir
-                env["ZTST_srcdir"] = testdir
-                env["ZTST_exe"] = zsh_bin
                 env["HOME"] = os.path.join(testdir, "home.tmp")
                 os.makedirs(env["HOME"], exist_ok=True)
                 try:

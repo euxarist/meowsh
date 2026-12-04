@@ -798,3 +798,17 @@ fn completion_function_syntax_parses_as_in_zsh() {
         out.stderr
     );
 }
+
+// Prompt escapes style text only as far as the terminal type can: not at
+// all when it is unknown, and `dumb` has no style to give.
+#[test]
+fn prompt_styles_follow_the_terminal_type() {
+    let script = r#"
+        str='%B %S %U %1F %2K test %k %f %u %s %b'
+        for 1 in xterm dumb not-a-real-terminal ''; do
+            TERM=$1 print -Pr - $str | grep -q $'\e' && print -r - "$1 styled"
+        done
+    "#;
+    let out = run_mode(false, &["-fc", script], "", None);
+    assert_eq!(out.stdout, "xterm styled\n", "stderr: {}", out.stderr);
+}
