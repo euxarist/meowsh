@@ -1011,7 +1011,8 @@ impl Parser {
             }
             match self.next()? {
                 Tok::Op(")") => break,
-                Tok::Newline => continue,
+                // `;` separates elements as a newline does.
+                Tok::Newline | Tok::Op(";") => continue,
                 Tok::Word(w) => items.push(w),
                 Tok::Eof => return Err(self.eof_error("`)'")),
                 t => return Err(self.unexpected(&t)),
@@ -1257,8 +1258,18 @@ impl Parser {
                 t => return Err(self.unexpected(&t)),
             }
         }
-        let body = self.parse_list(false)?;
-        self.expect_word("end")?;
+        if self.peek_is_op(";")? {
+            self.next()?;
+        }
+        self.skip_newlines()?;
+        // As zsh's `for`: `do ... done` and `{ ... }` bodies work too.
+        let body = if self.peek_is_word("do")? || self.peek_is_word("{")? {
+            self.parse_loop_body()?
+        } else {
+            let body = self.parse_list(false)?;
+            self.expect_word("end")?;
+            body
+        };
         Ok(Node::For {
             vars,
             words: Some(words),
@@ -1408,9 +1419,17 @@ impl Parser {
         let word = match self.next()? {
             Tok::Word(w) => w,
             Tok::Eof => return Err(self.eof_error("a word")),
+            // The word is not in command position, so `(...)` is plain text.
+            Tok::Op("(") => match self.lex.glob_word_after_paren() {
+                Some(w) => w,
+                None => return Err(ParseError::Syntax("parse error near `('".into())),
+            },
             t => return Err(self.unexpected(&t)),
         };
-        self.skip_newlines()?;
+        // zsh skips any separators here: `case $x; in`.
+        while self.peek_is_op(";")? || matches!(self.peek()?, Tok::Newline) {
+            self.next()?;
+        }
         // zsh: `case word { ... }` as well as `case word in ... esac`.
         let close = if self.peek_is_word("{")? {
             self.next()?;
@@ -1709,6 +1728,14 @@ mod tests {
                 assert_eq!(hd.body, "$x\n");
                 assert!(!hd.expand);
             }
+            n => panic!("unexpected {:?}", n),
+        }
+    }
+
+    #[test]
+    fn case_word_in_parentheses() {
+        match parse_one("case ($words[CURRENT]) in (a) :;; esac") {
+            Node::Case { word, .. } => assert_eq!(word, "($words[CURRENT])"),
             n => panic!("unexpected {:?}", n),
         }
     }

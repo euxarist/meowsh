@@ -206,7 +206,7 @@ fn scan_dquote_res(chars: &[char], i: usize) -> Result<usize, &'static str> {
             '"' => return Ok(j + 1),
             '`' => j = scan_bquote(chars, j).ok_or("unmatched \"")?,
             '$' if j + 1 < chars.len() && chars[j + 1] == '(' => {
-                j = scan_paren(chars, j + 1).ok_or("unmatched \"")?
+                j = scan_dollar_paren(chars, j + 1).ok_or("unmatched \"")?
             }
             '$' if j + 1 < chars.len() && chars[j + 1] == '{' => {
                 j = scan_brace_res(chars, j + 1, true)?
@@ -240,11 +240,14 @@ pub fn scan_brace_res(chars: &[char], i: usize, in_dq: bool) -> Result<usize, &'
     while j < chars.len() {
         match chars[j] {
             '\\' => j += 2,
+            '$' if !in_dq && chars.get(j + 1) == Some(&'\'') => {
+                j = scan_dollar_squote(chars, j + 1).ok_or("unmatched '")?
+            }
             '\'' if !in_dq => j = scan_squote(chars, j).ok_or("unmatched '")?,
             '"' => j = scan_dquote_res(chars, j)?,
             '`' => j = scan_bquote(chars, j).ok_or("closing brace expected")?,
             '$' if j + 1 < chars.len() && chars[j + 1] == '(' => {
-                j = scan_paren(chars, j + 1).ok_or("closing brace expected")?
+                j = scan_dollar_paren(chars, j + 1).ok_or("closing brace expected")?
             }
             '$' if j + 1 < chars.len() && chars[j + 1] == '{' => {
                 j = scan_brace_res(chars, j + 1, in_dq)?
@@ -266,6 +269,12 @@ pub fn scan_brace_res(chars: &[char], i: usize, in_dq: bool) -> Result<usize, &'
     Err("closing brace expected")
 }
 
+// `$(` nested in another construct: arithmetic is tried first, since
+// `scan_paren` would read the `#` of `$(( #c ))` as a comment.
+fn scan_dollar_paren(chars: &[char], i: usize) -> Option<usize> {
+    scan_arith(chars, i).or_else(|| scan_paren(chars, i))
+}
+
 // `$(...)` and `$((...))`: `i` indexes the first `(`. Unbalanced `)` that
 // end case patterns are skipped while inside `case ... esac`.
 pub fn scan_paren(chars: &[char], i: usize) -> Option<usize> {
@@ -283,10 +292,13 @@ pub fn scan_paren(chars: &[char], i: usize) -> Option<usize> {
             );
         match c {
             '\\' => j += 2,
+            '$' if chars.get(j + 1) == Some(&'\'') => j = scan_dollar_squote(chars, j + 1)?,
             '\'' => j = scan_squote(chars, j)?,
             '"' => j = scan_dquote(chars, j)?,
             '`' => j = scan_bquote(chars, j)?,
-            '$' if j + 1 < chars.len() && chars[j + 1] == '(' => j = scan_paren(chars, j + 1)?,
+            '$' if j + 1 < chars.len() && chars[j + 1] == '(' => {
+                j = scan_dollar_paren(chars, j + 1)?
+            }
             '$' if j + 1 < chars.len() && chars[j + 1] == '{' => {
                 j = scan_brace(chars, j + 1, false)?
             }
@@ -705,12 +717,23 @@ impl Lexer {
 
     /// 1-based line number of the current position.
     pub fn line(&self) -> usize {
-        let pos = self.pos.min(self.chars.len());
+        self.line_at(self.pos)
+    }
+
+    // Counts from the last position asked about, in either direction:
+    // counting from the start each time is quadratic in the input.
+    fn line_at(&self, pos: usize) -> usize {
+        let pos = pos.min(self.chars.len());
         let (mut from, mut line) = self.line_cache.get();
-        if pos < from {
+        if from > self.chars.len() {
             (from, line) = (0, 1);
         }
-        line += self.chars[from..pos].iter().filter(|&&c| c == '\n').count();
+        let newlines = |a: usize, b: usize| self.chars[a..b].iter().filter(|&&c| c == '\n').count();
+        if pos < from {
+            line -= newlines(pos, from);
+        } else {
+            line += newlines(from, pos);
+        }
         self.line_cache.set((pos, line));
         line + self.line_offset
     }
@@ -724,6 +747,9 @@ impl Lexer {
     /// Splices alias text into the input at the current position.
     pub fn insert_text(&mut self, text: &str) {
         let at = self.pos.min(self.chars.len());
+        if self.line_cache.get().0 > at {
+            self.line_cache.set((0, 1));
+        }
         self.chars.splice(at..at, text.chars());
     }
 
@@ -803,8 +829,7 @@ impl Lexer {
 
     /// The line the last token read started on.
     pub fn tok_line(&self) -> usize {
-        let pos = self.tok_start.min(self.chars.len());
-        self.chars[..pos].iter().filter(|&&c| c == '\n').count() + 1 + self.line_offset
+        self.line_at(self.tok_start)
     }
 
     pub fn next_token(&mut self) -> Result<Tok, LexError> {
