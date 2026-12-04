@@ -391,12 +391,18 @@ pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, S
         err_line(&format!("meowsh: {}: invalid argument", name));
         crate::sys::exit_now(126)
     };
+    // The command sees its own path as $_, as zsh's zexecve() arranges.
+    let underscore = if path.starts_with('/') {
+        format!("_={}", path)
+    } else {
+        format!("_={}/{}", var_get("PWD"), path)
+    };
     let envp: Vec<CString> = env
         .iter()
-        .filter(|(k, _)| !(env_argv0.is_some() && k == "ARGV0"))
-        .filter_map(|(k, v)| {
-            CString::new(crate::shell::zstr_to_bytes(&format!("{}={}", k, v))).ok()
-        })
+        .filter(|(k, _)| !(env_argv0.is_some() && k == "ARGV0") && k != "_")
+        .map(|(k, v)| format!("{}={}", k, v))
+        .chain([underscore])
+        .filter_map(|kv| CString::new(crate::shell::zstr_to_bytes(&kv)).ok())
         .collect();
     let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|c| c.as_ptr()).collect();
     argv_p.push(std::ptr::null());
@@ -2485,7 +2491,7 @@ fn run_command(
     // zsh AUTO_CD: a directory name typed as a command changes to it.
     if words.len() == 1
         && interactive()
-        && with_shell(|s| s.named_opts.get("autocd").copied().unwrap_or(false))
+        && with_shell(|s| s.named_opts.get("autocd").unwrap_or(false))
         && crate::shell::find_command(&name).is_none()
         && std::path::Path::new(&name).is_dir()
     {
@@ -2658,9 +2664,9 @@ fn exec_builtin(args: &[String], assigns: &[Expanded], redirs: &[Redir]) -> i32 
 }
 
 type Frame = (
-    std::collections::HashMap<i32, String>,
+    crate::fxhash::HashMap<i32, String>,
     u32,
-    std::collections::HashMap<String, bool>,
+    crate::options::OptSet,
     crate::options::Emulation,
     TrapFuncs,
     Vec<String>,
@@ -2688,7 +2694,7 @@ fn restore_function_frame(entry: Frame, status: i32, posix_traps: bool) -> i32 {
     let mut status = status;
     let (traps, opts, named, emulation, funcs, pat_dis) = entry;
     let (local_traps, local_opts, local_patterns, exit_action) = with_shell(|s| {
-        let on = |k: &str| s.named_opts.get(k).copied().unwrap_or(false);
+        let on = |k: &str| s.named_opts.get(k).unwrap_or(false);
         let exit = s.traps.get(&0).cloned();
         // A TRAPEXIT defined in the function is a new EXIT trap even
         // when one of that name was set on entry.
@@ -2948,7 +2954,7 @@ fn call_function_unwrapped(body: &Arc<Node>, words: &[String], line: usize) -> i
         (
             s.traps.clone(),
             s.opts,
-            s.named_opts.clone(),
+            s.named_opts,
             s.emulation,
             tf,
             pat_dis,
@@ -4271,7 +4277,7 @@ pub fn run_input(mut next: impl FnMut(bool) -> InputLine, mut on_command: impl F
         if is_interactive && buf.is_empty() {
             reap_jobs(true);
         }
-        let eof = match next(!buf.is_empty()) {
+        let eof = match crate::shell::outside_toplevel(|| next(!buf.is_empty())) {
             InputLine::Line(mut l) => {
                 // BANG_HIST: `!` history references, in interactive input.
                 if is_interactive && l.contains(['!', '^']) && crate::options::is_set("banghist") {
@@ -4377,10 +4383,12 @@ pub fn run_input(mut next: impl FnMut(bool) -> InputLine, mut on_command: impl F
                             } else {
                                 on_command(&text);
                             }
-                            crate::builtins::run_hooks(
-                                "preexec",
-                                &[text.clone(), text.clone(), text],
-                            );
+                            crate::shell::outside_toplevel(|| {
+                                crate::builtins::run_hooks(
+                                    "preexec",
+                                    &[text.clone(), text.clone(), text],
+                                )
+                            });
                             crate::zle::termctl::mark_output(true);
                         }
                         let st = exec_with_debug(&node);

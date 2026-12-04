@@ -166,7 +166,7 @@ pub fn set_in(s: &mut Shell, name: &str, on: bool) {
             }
         }
     }
-    s.named_opts.insert(name.to_string(), on);
+    s.named_opts.insert(name, on);
     if let Some(&(_, bit, inverted)) = BITS.iter().find(|b| b.0 == name) {
         if on != inverted {
             s.opts |= bit;
@@ -174,22 +174,83 @@ pub fn set_in(s: &mut Shell, name: &str, on: bool) {
             s.opts &= !bit;
         }
     }
-    s.assoc_entry("options")
-        .insert(name.to_string(), if on { "on" } else { "off" }.to_string());
-}
-
-/// Puts back a saved option state (LOCAL_OPTIONS, `emulate cmd`),
-/// keeping the mirrors and `$options` in step.
-pub fn restore_in(s: &mut Shell, named: &std::collections::HashMap<String, bool>) {
-    for (k, &v) in named {
-        if is_set_in(s, k) != v {
-            set_in(s, k, v);
+    let text = if on { "on" } else { "off" };
+    let mirror = s.assoc_entry("options");
+    match mirror.get_mut(name) {
+        Some(v) if v == text => {}
+        Some(v) => *v = text.to_string(),
+        None => {
+            mirror.insert(name.to_string(), text.to_string());
         }
     }
 }
 
+/// Puts back a saved option state (LOCAL_OPTIONS, `emulate cmd`),
+/// keeping the mirrors and `$options` in step.
+pub fn restore_in(s: &mut Shell, named: &OptSet) {
+    for (k, v) in named.changed_from(&s.named_opts) {
+        set_in(s, k, v);
+    }
+}
+
 pub fn is_set_in(s: &Shell, name: &str) -> bool {
-    s.named_opts.get(name).copied().unwrap_or(false)
+    s.named_opts.get(name).unwrap_or(false)
+}
+
+const WORDS: usize = 4;
+const _: () = assert!(OPTIONS.len() <= WORDS * 64);
+
+/// The state of every option, by its place in `OPTIONS`. Every function
+/// call saves and restores one, so it is two bit sets and not a table.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct OptSet {
+    // The options that have been given a state, and those that are on.
+    known: [u64; WORDS],
+    on: [u64; WORDS],
+}
+
+fn index(name: &str) -> Option<usize> {
+    static INDEX: std::sync::OnceLock<crate::fxhash::HashMap<&'static str, usize>> =
+        std::sync::OnceLock::new();
+    INDEX
+        .get_or_init(|| OPTIONS.iter().enumerate().map(|(i, o)| (o.0, i)).collect())
+        .get(name)
+        .copied()
+}
+
+impl OptSet {
+    pub fn get(&self, name: &str) -> Option<bool> {
+        let i = index(name)?;
+        (self.known[i / 64] >> (i % 64) & 1 != 0).then(|| self.on[i / 64] >> (i % 64) & 1 != 0)
+    }
+
+    pub fn insert(&mut self, name: &str, on: bool) {
+        let Some(i) = index(name) else {
+            return;
+        };
+        self.known[i / 64] |= 1 << (i % 64);
+        if on {
+            self.on[i / 64] |= 1 << (i % 64);
+        } else {
+            self.on[i / 64] &= !(1 << (i % 64));
+        }
+    }
+
+    // The options with a state here that `now` has differently, with the
+    // state they have here.
+    fn changed_from(&self, now: &OptSet) -> Vec<(&'static str, bool)> {
+        let mut out = Vec::new();
+        for w in 0..WORDS {
+            // An option `now` has no state for counts as off.
+            let mut diff = self.known[w] & (self.on[w] ^ (now.on[w] & now.known[w]));
+            while diff != 0 {
+                let bit = diff.trailing_zeros() as usize;
+                diff &= diff - 1;
+                out.push((OPTIONS[w * 64 + bit].0, self.on[w] >> bit & 1 != 0));
+            }
+        }
+        out
+    }
 }
 
 /// True if option `name` (canonical) is on.

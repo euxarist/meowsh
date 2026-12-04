@@ -290,3 +290,27 @@ bindkey '^A' show
         .unwrap_or_else(|| panic!("output: {:?}", out));
     assert!(out[..marker].contains("\x1b[90mGHOST"), "output: {:?}", out);
 }
+
+#[test]
+fn widgets_run_outside_the_toplevel_context() {
+    // At the prompt no command is running, so a widget is just `shfunc`,
+    // and one that is autoloaded there ends in `loadautofunc`: that is
+    // what makes bracketed-paste-magic run on its first paste.
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("ctx"),
+        "print -r \"[B=$zsh_eval_context]\"\nzle accept-line\n",
+    )
+    .unwrap();
+    let rc = format!(
+        "fpath=({})\nautoload -Uz ctx\nzle -N ctx\nbindkey '^X' ctx\n",
+        dir.path().display()
+    );
+    let out = on_terminal(&rc, "\x18");
+    assert!(out.contains("[B=shfunc loadautofunc]"), "output: {:?}", out);
+    let rc = "precmd() { psvar=(\"$zsh_eval_context\") }\n\
+              ctx() { print -r \"[B=$zsh_eval_context P=$psvar]\"; zle accept-line }\n\
+              zle -N ctx\nbindkey '^X' ctx\n";
+    let out = on_terminal(rc, "\x18");
+    assert!(out.contains("[B=shfunc P=shfunc]"), "output: {:?}", out);
+}

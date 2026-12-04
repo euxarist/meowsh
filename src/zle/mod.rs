@@ -10,6 +10,7 @@ pub mod keymap;
 pub mod params;
 pub mod refresh;
 pub mod termctl;
+pub mod terminfo;
 pub mod thingy;
 pub mod utils;
 pub mod widgets;
@@ -947,11 +948,7 @@ impl Zle {
         params::make_params(self);
         crate::options::set("xtrace", false);
         self.widget_depth += 1;
-        let ret = self.shell(|| {
-            crate::shell::in_eval_context("shfunc", || {
-                crate::exec::call_function(&body, &words, line)
-            })
-        });
+        let ret = self.shell(|| crate::exec::call_function(&body, &words, line));
         self.widget_depth -= 1;
         crate::options::set("xtrace", oxt);
         params::pull(self);
@@ -1004,6 +1001,9 @@ impl Zle {
     }
 
     fn zlecore(&mut self) {
+        let baud = self.shell(|| {
+            crate::shell::var_get_opt("BAUD").map_or(0, |b| b.trim().parse::<i64>().unwrap_or(0))
+        });
         while !self.done && !self.errflag && !exit_pending() {
             self.statusline = None;
             self.vilinerange = false;
@@ -1048,7 +1048,13 @@ impl Zle {
                 }
             }
             self.redrawhook();
-            if self.unget.is_empty() {
+            // As zsh's poll before its refresh: with $BAUD set, the line
+            // is not drawn while more input is already waiting.
+            if self.unget.is_empty()
+                && (baud == 0
+                    || self.lastcmd & ZLE_MENUCMP != 0
+                    || crate::sys::pending_input(self.fd) <= 0)
+            {
                 self.zrefresh();
             }
         }

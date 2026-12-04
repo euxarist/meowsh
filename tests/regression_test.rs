@@ -770,6 +770,252 @@ fn print_columns_without_a_terminal_is_one_column() {
     assert_eq!(o.stdout, "a\nb\nc\n");
 }
 
+#[test]
+fn quoted_braced_expansion_ends_at_the_first_closing_brace() {
+    // In double quotes and here-documents only `${` opens a brace.
+    let o = zsh(r#"print -r -- "${:-a{b}c}" "${:-a{b}" ${:-a{b}c}"#);
+    assert_eq!(o.stdout, "a{bc} a{b a{b}c\n");
+    let o = zsh("cat <<E\n${:-a{b}c}\nE");
+    assert_eq!(o.stdout, "a{bc}\n");
+}
+
+#[test]
+fn backslash_brace_in_a_quoted_braced_expansion_is_a_brace() {
+    let o = zsh(r#"x=1; print -r -- "${:-\${a\}}" "${x:+a\}b}" "${x/1/\}}" "${${:-a\}b}}""#);
+    assert_eq!(o.stdout, "${a} a}b } a}b\n");
+    let o = zsh("cat <<E\n${:-a\\}b}\nE");
+    assert_eq!(o.stdout, "a}b\n");
+    // Only at the level of that expansion: quotes inside it start over.
+    let o = zsh(r#"print -r -- "a\}b" "${:-"a\}b"}" "${:-a\\}" "${:-a\{b}""#);
+    assert_eq!(o.stdout, "a\\}b a\\}b a\\ a\\{b\n");
+    let o = zsh(r#"typeset -A h; h[a}b]=1; print -r -- "${h[a\}b]}""#);
+    assert_eq!(o.stdout, "1\n");
+}
+
+// A compiled terminfo entry (term(5), legacy format): `am` set and `bw`
+// not, 256 `colors`, `cbt` and `cr` with `bel` absent between them, and
+// the extended capabilities `XT` and `kUP5`.
+fn terminfo_entry(name: &str) -> Vec<u8> {
+    let shorts = |e: &mut Vec<u8>, v: &[i16]| {
+        for s in v {
+            e.extend_from_slice(&s.to_le_bytes());
+        }
+    };
+    let table = b"\x1b[Z\0\r\0";
+    let mut e = Vec::new();
+    shorts(
+        &mut e,
+        &[0o432, name.len() as i16 + 1, 2, 14, 3, table.len() as i16],
+    );
+    e.extend_from_slice(name.as_bytes());
+    e.extend_from_slice(&[0, 0, 1]);
+    if e.len() % 2 == 1 {
+        e.push(0);
+    }
+    let nums: Vec<i16> = (0..14).map(|i| if i == 13 { 256 } else { -1 }).collect();
+    shorts(&mut e, &nums);
+    shorts(&mut e, &[0, -1, 4]);
+    e.extend_from_slice(table);
+    if e.len() % 2 == 1 {
+        e.push(0);
+    }
+    // One flag and one string, then the offsets of the string's value and
+    // of both names.
+    let ext = b"\x1b[1;5A\0XT\0kUP5\0";
+    shorts(&mut e, &[1, 0, 1, 3, ext.len() as i16]);
+    e.push(1);
+    if e.len() % 2 == 1 {
+        e.push(0);
+    }
+    shorts(&mut e, &[0, 0, 3]);
+    e.extend_from_slice(ext);
+    e
+}
+
+#[test]
+fn terminfo_and_termcap_read_the_terminals_own_entry() {
+    // oh-my-zsh binds its keys only when $terminfo has smkx and rmkx, so
+    // every capability of the entry has to be there, not a fixed few.
+    let ti = TempDir::new().unwrap();
+    std::fs::create_dir(ti.path().join("m")).unwrap();
+    std::fs::write(ti.path().join("m/meowterm"), terminfo_entry("meowterm")).unwrap();
+    let setup = format!(
+        "export TERMINFO={}; TERM=meowterm; zmodload zsh/terminfo zsh/termcap; ",
+        ti.path().display()
+    );
+    let o = zsh(&format!(
+        "{}{}",
+        setup,
+        r#"print -r -- $terminfo[am] $terminfo[bw] $terminfo[colors] ${(q)terminfo[cbt]} \
+            ${+terminfo[bel]} ${+terminfo[nosuch]} ${(q)terminfo[kUP5]} $terminfo[XT]
+        print -r -- $termcap[am] $termcap[bw] $termcap[Co] ${(q)termcap[bt]} ${+termcap[bl]}
+        print -r -- ${(M)${(k)terminfo}:#(am|bw|colors|cbt|cr|bel|kUP5)}"#
+    ));
+    assert_eq!(
+        o.stdout,
+        "yes no 256 $'\\033'\\[Z 0 0 $'\\033'\\[1\\;5A yes\n\
+         yes no 256 $'\\033'\\[Z 0\n\
+         bw am colors cbt cr\n",
+        "stderr: {}",
+        o.stderr
+    );
+    let o = zsh(&format!(
+        "{}{}",
+        setup, "echoti cbt; echoti colors; echoti am; echoti bw; echotc bt; echoti bel"
+    ));
+    assert_eq!(o.stdout, "\x1b[Z256\nyes\nno\n\x1b[Z");
+    assert!(
+        o.stderr
+            .contains("echoti:1: no such terminfo capability: bel"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn echoti_passes_every_parameter_to_the_capability() {
+    let o = zsh("TERM=xterm; zmodload zsh/terminfo; echoti cup 4 9; echoti cuf 3");
+    assert_eq!(o.stdout, "\x1b[5;10H\x1b[3C", "stderr: {}", o.stderr);
+}
+
+#[test]
+fn an_autoloaded_function_first_runs_as_loadautofunc() {
+    // Functions such as bracketed-paste-magic call themselves at the end
+    // of their file only when $zsh_eval_context says they are being loaded.
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("ctx"),
+        "ctx() { print -r -- run $zsh_eval_context }\nprint -r -- load $zsh_eval_context\n",
+    )
+    .unwrap();
+    let o = zsh(&format!(
+        "fpath=({}); autoload -Uz ctx; ctx; ctx",
+        dir.path().display()
+    ));
+    assert_eq!(
+        o.stdout,
+        "load cmdarg shfunc loadautofunc\nrun cmdarg shfunc\n"
+    );
+}
+
+#[test]
+fn an_empty_environment_still_gets_the_login_parameters() {
+    // zsh sets and exports these itself; compaudit asks getent about
+    // $LOGNAME and calls every completion directory insecure without it.
+    let out = Command::new(env!("CARGO_BIN_EXE_meowsh"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "-fc",
+            r#"print -r -- ${(t)LOGNAME} ${(t)OLDPWD} $+TTY ${(t)SHLVL}
+            [[ -n $HOME && -n $LOGNAME && $OLDPWD == $PWD ]] && print ok
+            env | grep -c -E '^(HOME|LOGNAME|OLDPWD|_)='"#,
+        ])
+        .output()
+        .expect("run meowsh");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "scalar-export scalar-export 1 integer-export-special\nok\n4\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn only_one_digit_before_a_redirection_names_a_descriptor() {
+    // zsh reads `15>&1` as the word 15 and a redirection of stdout.
+    let out = run_mode(
+        false,
+        &["-fc", "echo hi 15>&1; echo b 9>/dev/null"],
+        "",
+        None,
+    );
+    assert_eq!(out.stdout, "hi 15\nb\n", "stderr: {}", out.stderr);
+}
+
+#[test]
+fn zsh_files_builtins_load_on_request() {
+    let dir = TempDir::new().expect("tempdir");
+    let script = r#"
+        whence -w zf_rm
+        zmodload -F zsh/files b:zf_mkdir b:zf_rm b:zf_mv b:zf_ln b:zf_chmod
+        whence -w zf_rm rm
+        umask 022; zmodload zsh/stat
+        zf_mkdir -p a/b/c && print made
+        zf_mkdir a; print $?
+        print one > a/b/f
+        zf_ln -s f a/b/l && zf_mv a/b/f a/g && print moved
+        zf_chmod 600 a/g; zstat +mode -o a/g
+        zf_rm a; print $?
+        zf_rm -rs a; print $? a(N)
+        zf_rm -x; print $?
+    "#;
+    let out = run_mode(false, &["-fc", script], "", Some(dir.path()));
+    assert_eq!(
+        out.stdout, "zf_rm: none\nzf_rm: builtin\nrm: command\nmade\n1\nmoved\n0100600\n1\n0\n1\n",
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(
+        out.stderr
+            .contains("zf_mkdir:7: cannot make directory `a': file exists")
+            && out.stderr.contains("zf_rm:11: a: is a directory")
+            && out.stderr.contains("zf_rm:13: bad option: -x"),
+        "stderr: {}",
+        out.stderr
+    );
+}
+
+#[test]
+fn zf_rm_asks_before_removing_a_read_only_file() {
+    let dir = TempDir::new().expect("tempdir");
+    let script = r#"
+        zmodload zsh/files
+        print x > ro; chmod 444 ro
+        rm ro <<< n; [[ -e ro ]] && print kept
+        rm ro <<< y; [[ -e ro ]] || print gone
+    "#;
+    let out = run_mode(false, &["-fc", script], "", Some(dir.path()));
+    assert_eq!(out.stdout, "kept\ngone\n", "stderr: {}", out.stderr);
+    assert_eq!(
+        out.stderr,
+        "rm: remove `ro', overriding mode 0444? rm: remove `ro', overriding mode 0444? "
+    );
+}
+
+#[test]
+fn zsocket_connects_two_descriptors_of_the_shell() {
+    let dir = TempDir::new().expect("tempdir");
+    let script = r#"
+        zmodload zsh/net/socket
+        zsocket -l s || exit 1
+        l=$REPLY; print -r -- ${reply[2]} $(( l >= 10 ))
+        zsocket -at $l; print "waiting $?"
+        zsocket s; c=$REPLY
+        zsocket -at $l; a=$REPLY; print "accepted $?"
+        print -u $c hello; read -u $a x; print -r -- "got $x"
+        zsocket -d 0 s; zsocket nowhere; zsocket -d 1 s
+    "#;
+    let out = run_mode(false, &["-fc", script], "", Some(dir.path()));
+    assert_eq!(
+        out.stdout, "s 1\nwaiting 1\naccepted 0\ngot hello\n",
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(
+        out.stderr
+            .contains("zsocket:9: 0 is an invalid argument to -d")
+            && out
+                .stderr
+                .contains("zsocket:9: connection failed: no such file or directory")
+            && out
+                .stderr
+                .contains("zsocket:9: file descriptor 1 is in use by the shell"),
+        "stderr: {}",
+        out.stderr
+    );
+}
+
 // Syntax the stock completion functions use (`_git`, `_darcs`,
 // `_arch_namespace`, `_ldap_attributes`, `_perl_modules`, `_todo.sh`).
 #[test]

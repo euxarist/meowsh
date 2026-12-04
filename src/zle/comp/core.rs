@@ -3153,9 +3153,7 @@ fn callcompfunc(z: &mut Zle, s: &[char], fname: &str) {
     let oxt = opt("xtrace");
     crate::options::set("xtrace", false);
     z.widget_depth += 1;
-    let ret = z.shell(|| {
-        crate::shell::in_eval_context("shfunc", || crate::exec::call_function(&body, &words, line))
-    });
+    let ret = z.shell(|| crate::exec::call_function(&body, &words, line));
     z.widget_depth -= 1;
     crate::options::set("xtrace", oxt);
     z.comp.cfret = ret;

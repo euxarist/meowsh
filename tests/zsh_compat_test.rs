@@ -2170,8 +2170,10 @@ fi
         db = db.display()
     ));
     assert_eq!(st, 0, "out={:?} err={:?}", out, err);
+    // In double quotes the `{` of `%F{` opens nothing, so the expansions
+    // end one brace early and the last `}` is text, as in zsh.
     assert!(
-        out.contains("ti=256 tc=256 fg=^[[38;5;24m\n"),
+        out.contains("ti=256 tc=256 fg=^[[38;5;24m}\n"),
         "out={:?}",
         out
     );
