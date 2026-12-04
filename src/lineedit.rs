@@ -61,6 +61,41 @@ pub fn run_fd(fd: i32, prompts: bool) -> i32 {
     )
 }
 
+/// Runs a script file the shell opened itself. No command can read that
+/// descriptor, so whole lines are read ahead in blocks: a command is then
+/// parsed once, not once more for each of its lines. Anything else than
+/// a file (a FIFO, a terminal) is read line by line, as its lines come.
+pub fn run_script(fd: i32) -> i32 {
+    const BLOCK: usize = 64 * 1024;
+    let mut reader = crate::sys::LineReader::new(fd);
+    if !reader.seekable() {
+        return run_fd(fd, false);
+    }
+    let mut want = BLOCK;
+    crate::exec::run_input(
+        |cont| {
+            // A command that did not fit is read again from its start:
+            // doubling the block keeps that linear.
+            want = if cont { want * 2 } else { BLOCK };
+            let mut text = String::new();
+            while text.len() < want {
+                match reader.read_line() {
+                    Some(l) => text.push_str(&l),
+                    None => break,
+                }
+            }
+            if text.is_empty() {
+                InputLine::Eof
+            } else {
+                InputLine::Block(text)
+            }
+        },
+        |text| {
+            crate::exec::history_add(text);
+        },
+    )
+}
+
 /// The interactive read-eval loop with line editing and history.
 pub fn run_interactive() -> i32 {
     if crate::sys::isatty(0) {

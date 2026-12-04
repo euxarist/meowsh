@@ -4237,8 +4237,20 @@ fn process_subst_in(src: &str, read: bool) -> Option<String> {
 /// One line of input for `run_input`.
 pub enum InputLine {
     Line(String),
+    /// Whole lines read ahead from an input no command can read.
+    Block(String),
     Eof,
     Interrupted,
+}
+
+// VERBOSE for input read in blocks: shows the text a command was read
+// from, less its first `skip` bytes.
+fn echo_block(blocks: bool, text: &str, skip: usize) {
+    if blocks && opt_set(OPT_VERBOSE) {
+        if let Some(text) = text.get(skip..) {
+            let _ = crate::sys::write_fd(2, text.as_bytes());
+        }
+    }
 }
 
 /// Reads and runs commands until end of input. `next` supplies lines
@@ -4249,6 +4261,11 @@ pub fn run_input(mut next: impl FnMut(bool) -> InputLine, mut on_command: impl F
     let mut buf = String::new();
     // Lines of input already run, so line numbers count from the start.
     let mut lines_done = 0;
+    // Input comes in blocks: VERBOSE shows a command as it is taken from
+    // the block, not the block as it is read.
+    let mut late_echo = false;
+    // How much of the start of `buf` is not to be shown then.
+    let mut quiet = 0;
     loop {
         let is_interactive = interactive();
         if is_interactive && buf.is_empty() {
@@ -4281,6 +4298,11 @@ pub fn run_input(mut next: impl FnMut(bool) -> InputLine, mut on_command: impl F
                 buf.push_str(&l);
                 false
             }
+            InputLine::Block(l) => {
+                late_echo = true;
+                buf.push_str(&l);
+                false
+            }
             InputLine::Eof => true,
             InputLine::Interrupted => {
                 buf.clear();
@@ -4288,82 +4310,147 @@ pub fn run_input(mut next: impl FnMut(bool) -> InputLine, mut on_command: impl F
                 continue;
             }
         };
-        loop {
+        'input: loop {
             if buf.trim().is_empty() {
+                echo_block(late_echo, &buf, quiet);
+                quiet = 0;
                 buf.clear();
                 break;
             }
             let mut parser = Parser::new(&buf, eof);
             parser.set_line_offset(lines_done);
-            match parser.parse_complete_command() {
-                Ok(Some(node)) => {
-                    let rest = parser.rest();
-                    let used = if buf.ends_with(&rest) {
-                        &buf[..buf.len() - rest.len()]
-                    } else {
-                        &buf[..]
-                    };
-                    lines_done += used.matches('\n').count();
-                    let text = used.trim().to_string();
-                    // The leading space HIST_IGNORE_SPACE looks for.
-                    let spaced = used.trim_start_matches('\n').starts_with([' ', '\t']);
-                    buf = rest;
-                    if is_interactive {
-                        if spaced {
-                            on_command(&format!(" {}", text));
+            // One parser reads every command in `buf`: a new one for each
+            // is quadratic when `buf` holds a block of a script. The next
+            // command begins at `start` in characters, `off` in bytes.
+            let (mut start, mut off) = (0, 0);
+            loop {
+                match parser.parse_complete_command() {
+                    Ok(Some(node)) => {
+                        let (taken, clean) = parser.consumed();
+                        let skip = quiet.saturating_sub(off);
+                        let mut next_quiet = quiet;
+                        let end = buf[off..]
+                            .char_indices()
+                            .nth(taken - start)
+                            .map_or(buf.len(), |(i, _)| off + i);
+                        let used = if clean {
+                            let used = buf[off..end].to_string();
+                            start = taken;
+                            off = end;
+                            used
                         } else {
-                            on_command(&text);
+                            // Alias text is left to read, or brought a
+                            // line with it: what is left comes from the
+                            // parser, and a new one reads it. The
+                            // command counts for the lines read for it,
+                            // as when they come one at a time.
+                            let line_end = if buf[off..end].ends_with('\n') {
+                                end
+                            } else {
+                                buf[end..].find('\n').map_or(buf.len(), |i| end + i + 1)
+                            };
+                            let rest = parser.rest();
+                            let cur = &buf[off..line_end];
+                            let whole = (rest.len() + line_end)
+                                .checked_sub(buf.len())
+                                .and_then(|n| rest.get(..n))
+                                .and_then(|r| cur.strip_suffix(r));
+                            let used = whole.unwrap_or(cur).to_string();
+                            // Alias text is not shown, nor the end of
+                            // the line a second time.
+                            next_quiet = match whole {
+                                Some(_) => 0,
+                                None => (rest.len() + line_end).saturating_sub(buf.len()),
+                            };
+                            buf = rest;
+                            used
+                        };
+                        lines_done += used.matches('\n').count();
+                        echo_block(late_echo, &used, skip);
+                        quiet = next_quiet;
+                        let text = used.trim().to_string();
+                        // The leading space HIST_IGNORE_SPACE looks for.
+                        let spaced = used.trim_start_matches('\n').starts_with([' ', '\t']);
+                        if is_interactive {
+                            if spaced {
+                                on_command(&format!(" {}", text));
+                            } else {
+                                on_command(&text);
+                            }
+                            crate::builtins::run_hooks(
+                                "preexec",
+                                &[text.clone(), text.clone(), text],
+                            );
+                            crate::zle::termctl::mark_output(true);
                         }
-                        crate::builtins::run_hooks("preexec", &[text.clone(), text.clone(), text]);
-                        crate::zle::termctl::mark_output(true);
-                    }
-                    let st = exec_with_debug(&node);
-                    if is_interactive {
-                        crate::zle::termctl::mark_output(false);
-                    }
-                    // PRINT_EXIT_VALUE: report a command line's failure.
-                    if st != 0 && crate::options::is_set("printexitvalue") {
-                        let name = crate::shell::with_err_ctx(|e| e.name.clone());
-                        err_line(&format!("{}: exit {}", name, st));
-                    }
-                    crate::trap::run_pending();
-                    match flow() {
-                        Flow::Exit(n) => return n,
-                        Flow::None => {}
-                        Flow::Interrupt => {
-                            with_shell(|s| {
-                                s.flow = Flow::None;
-                                s.error_exit = false;
-                            });
-                            buf.clear();
-                            break;
+                        let st = exec_with_debug(&node);
+                        if is_interactive {
+                            crate::zle::termctl::mark_output(false);
                         }
-                        _ => set_flow(Flow::None),
+                        // PRINT_EXIT_VALUE: report a command line's failure.
+                        if st != 0 && crate::options::is_set("printexitvalue") {
+                            let name = crate::shell::with_err_ctx(|e| e.name.clone());
+                            err_line(&format!("{}: exit {}", name, st));
+                        }
+                        crate::trap::run_pending();
+                        match flow() {
+                            Flow::Exit(n) => return n,
+                            Flow::None => {}
+                            Flow::Interrupt => {
+                                with_shell(|s| {
+                                    s.flow = Flow::None;
+                                    s.error_exit = false;
+                                });
+                                buf.clear();
+                                quiet = 0;
+                                break 'input;
+                            }
+                            _ => set_flow(Flow::None),
+                        }
+                        if !is_interactive {
+                            reap_jobs(false);
+                        }
+                        if !clean {
+                            continue 'input;
+                        }
                     }
-                    if !is_interactive {
-                        reap_jobs(false);
+                    Ok(None) => {
+                        echo_block(late_echo, &buf[off..], quiet.saturating_sub(off));
+                        buf.clear();
+                        quiet = 0;
+                        break 'input;
                     }
-                }
-                Ok(None) => {
-                    buf.clear();
-                    break;
-                }
-                Err(ParseError::Incomplete) => break,
-                Err(ParseError::Syntax(msg)) => {
-                    let line = if msg.starts_with("unmatched") {
-                        lines_done + buf.matches('\n').count() + 1
-                    } else {
-                        parser.line()
-                    };
-                    crate::shell::with_err_ctx(|e| e.lineno = line);
-                    shell_err(&msg);
-                    let st = parse_error_status();
-                    with_shell(|s| s.last_status = st);
-                    buf.clear();
-                    if !is_interactive {
-                        return st;
+                    Err(ParseError::Incomplete) => {
+                        buf.drain(..off);
+                        quiet = quiet.saturating_sub(off);
+                        break 'input;
                     }
-                    break;
+                    Err(ParseError::Syntax(msg)) => {
+                        buf.drain(..off);
+                        quiet = quiet.saturating_sub(off);
+                        let line = if msg.starts_with("unmatched") {
+                            lines_done + buf.matches('\n').count() + 1
+                        } else {
+                            parser.line()
+                        };
+                        // The lines up to the one the error is on.
+                        let seen = line.saturating_sub(lines_done).max(1);
+                        let end = buf
+                            .match_indices('\n')
+                            .nth(seen - 1)
+                            .map_or(buf.len(), |(i, _)| i + 1);
+                        echo_block(late_echo, &buf[..end], quiet);
+                        crate::shell::with_err_ctx(|e| e.lineno = line);
+                        shell_err(&msg);
+                        let st = parse_error_status();
+                        with_shell(|s| s.last_status = st);
+                        buf.clear();
+                        quiet = 0;
+                        if !is_interactive {
+                            return st;
+                        }
+                        break 'input;
+                    }
                 }
             }
         }

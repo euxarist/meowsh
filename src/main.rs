@@ -1,7 +1,7 @@
 use meowsh::builtins::source_file;
 use meowsh::exec::{exit_shell, flow, run_string, set_flow, strerror};
 use meowsh::jobs::TTY_FD;
-use meowsh::lineedit::{run_fd, run_interactive};
+use meowsh::lineedit::{run_fd, run_interactive, run_script};
 use meowsh::options::{self, Emulation};
 use meowsh::shell::{shell_init, with_shell};
 use meowsh::types::Flow;
@@ -276,7 +276,7 @@ fn main() {
                 .map_or(Err(e), |p| open_script(&p))
         });
         match opened {
-            Ok(fd) => run_fd(fd, false),
+            Ok(fd) => run_script(fd),
             Err(e) => {
                 // zsh's wording, naming the shell as it was invoked.
                 let argv0 = env::args().next().unwrap_or_else(|| "meowsh".to_string());

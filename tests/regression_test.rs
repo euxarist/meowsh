@@ -812,3 +812,73 @@ fn prompt_styles_follow_the_terminal_type() {
     let out = run_mode(false, &["-fc", script], "", None);
     assert_eq!(out.stdout, "xterm styled\n", "stderr: {}", out.stderr);
 }
+
+// A script file is read ahead in blocks. Line numbers, `-v` and aliases
+// with a line in them come out as zsh has them reading line by line.
+#[test]
+fn script_file_read_in_blocks_keeps_line_numbers_and_verbose_echo() {
+    let dir = TempDir::new().expect("tempdir");
+    let script = r#"# leading comment
+print line $LINENO
+alias two=$'print one\nprint two-from-alias'
+two
+print line $LINENO
+f() {
+  print in f $LINENO
+}
+f
+set -v
+print verbose on
+# a comment
+if true; then
+  print multi
+fi
+set +v
+alias ll='print aliased'
+ll; print after
+cat <<EOT
+heredoc $LINENO
+EOT
+print last $LINENO
+# trailing comment
+"#;
+    std::fs::write(dir.path().join("s.zsh"), script).expect("write");
+    let out = run_mode(false, &["-f", "s.zsh"], "", Some(dir.path()));
+    assert_eq!(
+        out.stdout,
+        "line 2\none\ntwo-from-alias\nline 6\nin f 1\nverbose on\nmulti\naliased\nafter\n\
+         heredoc 20\nlast 23\n",
+        "stderr: {}",
+        out.stderr
+    );
+    let echoed: String = script
+        .lines()
+        .take(16)
+        .map(|l| format!("{}\n", l))
+        .collect();
+    let out = run_mode(false, &["-fv", "s.zsh"], "", Some(dir.path()));
+    assert_eq!(out.stderr, echoed);
+}
+
+// A command longer than a block is read whole, and one line of standard
+// input is still left for each command that reads it.
+#[test]
+fn script_command_longer_than_a_block_and_stdin_by_lines() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut script = String::from("f() {\n");
+    for i in 0..20000 {
+        script.push_str(&format!("  x={}\n", i));
+    }
+    script.push_str("}\nf; print $x $LINENO\nprint 'unclosed\n");
+    std::fs::write(dir.path().join("big.zsh"), &script).expect("write");
+    let out = run_mode(false, &["-f", "big.zsh"], "", Some(dir.path()));
+    assert_eq!(out.stdout, "19999 20003\n");
+    assert_eq!(out.stderr, "big.zsh:20005: unmatched '\n");
+    let out = run_mode(
+        false,
+        &["-f"],
+        "print before\nread x\nthis line is data\nprint \"got: $x\"\n",
+        Some(dir.path()),
+    );
+    assert_eq!(out.stdout, "before\ngot: this line is data\n");
+}
