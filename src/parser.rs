@@ -131,6 +131,14 @@ impl Parser {
         self.lex.rest()
     }
 
+    /// How many characters of the text given are consumed, and whether
+    /// the input not yet consumed is the rest of that text (alias text
+    /// can remain, or have added a line). Only meaningful between
+    /// complete commands.
+    pub fn consumed(&self) -> (usize, bool) {
+        self.lex.consumed()
+    }
+
     fn peek(&mut self) -> PResult<&Tok> {
         if self.peeked.is_none() {
             self.peeked_queued = !self.queued.is_empty();

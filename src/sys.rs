@@ -125,6 +125,11 @@ impl LineReader {
         LineReader { fd, seekable }
     }
 
+    /// Whether the input is a file, not a pipe or a terminal.
+    pub fn seekable(&self) -> bool {
+        self.seekable
+    }
+
     /// The next line including its newline, or None at end of input.
     pub fn read_line(&mut self) -> Option<String> {
         let mut bytes = Vec::new();

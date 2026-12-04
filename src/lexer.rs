@@ -545,6 +545,12 @@ pub struct Lexer {
     pub comments: bool,
     // Inside `{ ... }` command groups: trailing `}` splits off words.
     pub brace_depth: usize,
+    // Alias text put into the input by `insert_text`: how many characters,
+    // where the input is again the text given, and whether a line came
+    // with it.
+    inserted: usize,
+    given_from: usize,
+    inserted_line: bool,
 }
 
 impl Lexer {
@@ -561,11 +567,25 @@ impl Lexer {
             tok_start: 0,
             comments: true,
             brace_depth: 0,
+            inserted: 0,
+            given_from: 0,
+            inserted_line: false,
         }
     }
 
     pub fn pos(&self) -> usize {
         self.pos
+    }
+
+    /// How many characters of the text given are consumed, alias text
+    /// left to read counting as a place in the text after it. The flag
+    /// says whether the rest of the input is the rest of that text, with
+    /// its lines numbered as there.
+    pub fn consumed(&self) -> (usize, bool) {
+        (
+            self.pos.max(self.given_from) - self.inserted,
+            self.pos >= self.given_from && !self.inserted_line,
+        )
     }
 
     /// After a `(` token: reads the rest of a word that starts with a
@@ -750,6 +770,10 @@ impl Lexer {
         if self.line_cache.get().0 > at {
             self.line_cache.set((0, 1));
         }
+        let n = text.chars().count();
+        self.inserted += n;
+        self.given_from = self.given_from.max(at) + n;
+        self.inserted_line |= text.contains('\n');
         self.chars.splice(at..at, text.chars());
     }
 
