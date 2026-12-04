@@ -769,3 +769,32 @@ fn print_columns_without_a_terminal_is_one_column() {
     let o = zsh("unset COLUMNS; print -c a b c");
     assert_eq!(o.stdout, "a\nb\nc\n");
 }
+
+// Syntax the stock completion functions use (`_git`, `_darcs`,
+// `_arch_namespace`, `_ldap_attributes`, `_perl_modules`, `_todo.sh`).
+#[test]
+fn completion_function_syntax_parses_as_in_zsh() {
+    let script = r#"
+        f() { case ($1) in (\(a\)) print paren;; (*) print other;; esac }
+        f a
+        w=x
+        case $w; in x) print semi;; esac
+        foreach c (a b); do print $c; done
+        foreach c (c d) { print $c }
+        a=(1 two;three
+         4)
+        print $#a $a
+        b=( $( print -r -- $'it\'s "q"' ) )
+        print -r -- $b
+        pri=A
+        print ${(#)$(( #pri + 1 ))}
+        print "${$(( [#16] ##A ))##16\#}"
+        print ${w:-$'q\'r'}
+    "#;
+    let out = run_mode(false, &["-fc", script], "", None);
+    assert_eq!(
+        out.stdout, "paren\nsemi\na\nb\nc\nd\n4 1 two three 4\nit's \"q\"\nB\n41\nx\n",
+        "stderr: {}",
+        out.stderr
+    );
+}
