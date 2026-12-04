@@ -121,6 +121,25 @@ const REGULAR: &[&str] = &[
     "zuntie",
     "zgdbmpath",
     "zgdbmclear",
+    "chgrp",
+    "chmod",
+    "chown",
+    "ln",
+    "mkdir",
+    "mv",
+    "rm",
+    "rmdir",
+    "sync",
+    "zf_chgrp",
+    "zf_chmod",
+    "zf_chown",
+    "zf_ln",
+    "zf_mkdir",
+    "zf_mv",
+    "zf_rm",
+    "zf_rmdir",
+    "zf_sync",
+    "zsocket",
 ];
 
 const KEYWORDS: &[&str] = &[
@@ -183,10 +202,16 @@ pub fn is_builtin(name: &str) -> bool {
             | "pcre_compile"
             | "pcre_match"
             | "pcre_study"
-    ) {
+            | "zsocket"
+    ) || crate::zfiles::is_name(name)
+    {
         return !builtin_disabled(name) && crate::modules::feature_enabled(&format!("b:{}", name));
     }
-    (SPECIAL.contains(&name) || REGULAR.contains(&name))
+    static NAMES: std::sync::OnceLock<crate::fxhash::HashMap<&'static str, ()>> =
+        std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(|| builtin_names().map(|n| (n, ())).collect())
+        .contains_key(name)
         && !builtin_disabled(name)
         && crate::modules::feature_available(&format!("b:{}", name))
 }
@@ -427,6 +452,8 @@ pub fn run(name: &str, words: &[String]) -> i32 {
         "zuntie" => crate::zgdbm::builtin_zuntie(words),
         "zgdbmpath" => crate::zgdbm::builtin_zgdbmpath(words),
         "zgdbmclear" => crate::zgdbm::builtin_zgdbmclear(words),
+        _ if crate::zfiles::is_name(name) => crate::zfiles::builtin_files(words),
+        "zsocket" => crate::zsocket::builtin_zsocket(words),
         _ => {
             builtin_err(name, "not a builtin");
             1
@@ -4352,7 +4379,7 @@ fn autoload_exec(dir: Option<&str>, default_too: bool, ksh_style: Option<bool>) 
     let st = if ksh_style.unwrap_or_else(|| crate::options::is_set("kshautoload")) {
         // KSH_AUTOLOAD: the file is run, and should define the function,
         // which is then called.
-        crate::exec::exec_node(&body);
+        crate::shell::in_eval_context("evalautofunc", || crate::exec::exec_node(&body));
         let defined = with_shell(|s| {
             s.functions
                 .get(&name)
@@ -4370,7 +4397,7 @@ fn autoload_exec(dir: Option<&str>, default_too: bool, ksh_style: Option<bool>) 
             Node::Brace(b) => b.as_ref(),
             b => b,
         };
-        crate::exec::exec_node(inner)
+        crate::shell::in_eval_context("loadautofunc", || crate::exec::exec_node(inner))
     };
     with_shell(|s| s.source_file = saved);
     st
@@ -5448,7 +5475,7 @@ fn builtin_emulate(words: &[String]) -> i32 {
         let saved = with_shell(|s| {
             (
                 s.opts,
-                s.named_opts.clone(),
+                s.named_opts,
                 s.emulation,
                 s.assoc("options").cloned(),
             )

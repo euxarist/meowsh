@@ -205,7 +205,7 @@ fn save_errno() -> i32 {
 }
 
 // zsh's %e: the system message with its first letter lowercased.
-fn errmsg(e: i32) -> String {
+pub(crate) fn errmsg(e: i32) -> String {
     if e == libc::EINTR {
         return "interrupt".to_string();
     }
@@ -247,7 +247,7 @@ fn setsparam(name: &str, value: &str) -> bool {
     }
 }
 
-fn setiparam(name: &str, value: i64) -> bool {
+pub(crate) fn setiparam(name: &str, value: i64) -> bool {
     setsparam(name, &value.to_string())
 }
 
@@ -291,14 +291,14 @@ fn getposint(instr: &str, nam: &str) -> Option<i32> {
 }
 
 /// Options given to a builtin, with their arguments.
-struct Ops(Vec<(char, Option<String>)>);
+pub(crate) struct Ops(Vec<(char, Option<String>)>);
 
 impl Ops {
-    fn isset(&self, c: char) -> bool {
+    pub(crate) fn isset(&self, c: char) -> bool {
         self.0.iter().any(|o| o.0 == c)
     }
 
-    fn arg(&self, c: char) -> Option<&str> {
+    pub(crate) fn arg(&self, c: char) -> Option<&str> {
         self.0
             .iter()
             .rev()
@@ -310,7 +310,7 @@ impl Ops {
 /// zsh's execbuiltin() option parsing for an option string such as
 /// `"c:i:"` (a `:` marks an option taking an argument), then the
 /// argument count check. None after an error was reported.
-fn parse_ops<'a>(
+pub(crate) fn parse_ops<'a>(
     words: &'a [String],
     spec: &str,
     min: usize,
@@ -364,7 +364,7 @@ fn parse_ops<'a>(
 }
 
 /// Moves `fd` to the lowest free descriptor >= 10, closing the original.
-fn movefd(fd: i32) -> i32 {
+pub(crate) fn movefd(fd: i32) -> i32 {
     if fd == -1 || fd >= 10 {
         return fd;
     }
@@ -374,7 +374,7 @@ fn movefd(fd: i32) -> i32 {
 }
 
 /// Moves descriptor `x` to `y`; -1 on failure.
-fn redup(x: i32, y: i32) -> i32 {
+pub(crate) fn redup(x: i32, y: i32) -> i32 {
     if x == y {
         return y;
     }

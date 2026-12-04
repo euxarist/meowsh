@@ -234,7 +234,15 @@ pub fn scan_brace(chars: &[char], i: usize, in_dq: bool) -> Option<usize> {
     scan_brace_res(chars, i, in_dq).ok()
 }
 
+/// Whether the text after `${` starts a nofork substitution (`${ cmd }`,
+/// `${|cmd}`, `${{name} cmd}`), whose body is a command list.
+pub fn nofork_start(after_brace: Option<&char>) -> bool {
+    matches!(after_brace, Some('|' | ' ' | '\t' | '\n' | '{'))
+}
+
 pub fn scan_brace_res(chars: &[char], i: usize, in_dq: bool) -> Result<usize, &'static str> {
+    // Commands are lexed the same way inside quotes as outside.
+    let in_dq = in_dq && !nofork_start(chars.get(i + 1));
     let mut j = i + 1;
     let mut depth = 1;
     while j < chars.len() {
@@ -252,7 +260,9 @@ pub fn scan_brace_res(chars: &[char], i: usize, in_dq: bool) -> Result<usize, &'
             '$' if j + 1 < chars.len() && chars[j + 1] == '{' => {
                 j = scan_brace_res(chars, j + 1, in_dq)?
             }
-            '{' => {
+            // In double quotes only `${` opens a brace: "${x:-a{b}" ends
+            // at the first `}`.
+            '{' if !in_dq => {
                 depth += 1;
                 j += 1;
             }
@@ -915,22 +925,17 @@ impl Lexer {
             return Ok(Tok::Newline);
         }
 
+        // One digit only names the descriptor of a redirection, as in
+        // zsh: `10>file` passes the word 10. `2<->` is a numeric range
+        // pattern, not a redirection.
         if c.is_ascii_digit() {
-            let mut j = self.pos;
-            while j < self.chars.len() && self.chars[j].is_ascii_digit() {
-                j += 1;
-            }
-            // `2<->`: the digits belong to a numeric range pattern, not to
-            // a redirection.
+            let j = self.pos + 1;
             if j < self.chars.len()
                 && matches!(self.chars[j], '<' | '>')
                 && numeric_range_len(&self.chars, j).is_none()
             {
-                let digits: String = self.chars[self.pos..j].iter().collect();
-                if let Ok(n) = digits.parse::<i32>() {
-                    self.pos = j;
-                    return Ok(Tok::IoNumber(n));
-                }
+                self.pos = j;
+                return Ok(Tok::IoNumber(c as i32 - '0' as i32));
             }
         }
 

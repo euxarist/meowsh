@@ -148,6 +148,7 @@ fn main() {
     };
     with_shell(|s| {
         options::init(s, emu);
+        meowsh::shell::startup_defaults(s, emu == Emulation::Zsh);
         if matches!(emu, Emulation::Sh | Emulation::Ksh) {
             s.drop_default_ties();
         }

@@ -172,6 +172,8 @@ fn iswprint(c: char) -> bool {
 fn wcwidth(c: char) -> i32 {
     if iswcntrl(c) {
         -1
+    } else if c.is_ascii() {
+        1
     } else {
         let mut b = [0u8; 4];
         crate::display_width(c.encode_utf8(&mut b)) as i32
@@ -307,6 +309,21 @@ impl Hl {
             }
         }
         (base_attr, all_attr)
+    }
+
+    /// The first position after `pos` where a highlight starts or ends:
+    /// up to there the attributes are those at `pos`.
+    fn next_edge(&self, pos: i64, prelen: i64) -> i64 {
+        let mut next = i64::MAX;
+        for rh in &self.rhs {
+            let offset = if rh.predisplay { 0 } else { prelen };
+            for edge in [rh.start + offset, rh.end + offset] {
+                if edge > pos && edge < next {
+                    next = edge;
+                }
+            }
+        }
+        next
     }
 }
 
@@ -527,10 +544,18 @@ impl RefreshState {
             sen: winw,
         };
         let mut tmppos = 0usize;
+        // The attributes change only where a highlight starts or ends, so
+        // they are worked out once for each such stretch of the line.
+        let mut attrs: (Zattr, Zattr) = (0, 0);
+        let mut attrs_until = i64::MIN;
         while tmppos < tmpll {
-            let (base_attr, all_attr) =
-                self.hl
+            if tmppos as i64 >= attrs_until {
+                attrs = self
+                    .hl
                     .attrs_at(tmppos as i64, prelen as i64, self.prompt_attr);
+                attrs_until = self.hl.next_edge(tmppos as i64, prelen as i64);
+            }
+            let (base_attr, all_attr) = attrs;
             if tmppos == tmpcs {
                 rp.nvln = rp.ln as i32;
                 rp.nvcs = rp.s as i32;

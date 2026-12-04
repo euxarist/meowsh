@@ -7,6 +7,7 @@
 
 use super::write_bytes;
 use crate::zle::termctl;
+use crate::zle::terminfo::{Cap, Entry};
 use std::cell::{Cell, RefCell};
 
 pub(super) const TERM_BAD: u32 = 0x01;
@@ -149,6 +150,8 @@ struct Term {
     // Whether the terminfo database has the type (zsh's tgetent found
     // it), or there is no database to say.
     known: bool,
+    // The terminal's own terminfo entry, for $terminfo and $termcap.
+    info: Option<Entry>,
 }
 
 thread_local! {
@@ -164,6 +167,7 @@ fn build(name: &str) -> Term {
         am: false,
         colours: 0,
         known: false,
+        info: None,
     };
     if name.is_empty() {
         t.flags = TERM_UNKNOWN;
@@ -199,10 +203,14 @@ fn build(name: &str) -> Term {
         .any(|d| std::path::Path::new(d).is_dir());
     // zsh takes colours from terminfo; the tables only guess them from
     // the name, which leaves terminals like foot at 8 colours.
-    if let Some(ti) = read_terminfo(name) {
-        t.colours = ti.colours;
-        t.caps[TCFGCOLOUR] = ti.setaf;
-        t.caps[TCBGCOLOUR] = ti.setab;
+    if let Some(ti) = terminfo_path(name).and_then(|p| Entry::read(&p)) {
+        const COLORS: usize = 13;
+        const SETAF: usize = 359;
+        const SETAB: usize = 360;
+        t.colours = ti.num(COLORS);
+        t.caps[TCFGCOLOUR] = ti.string(SETAF);
+        t.caps[TCBGCOLOUR] = ti.string(SETAB);
+        t.info = Some(ti);
     }
     // init_term's fixups.
     if t.caps[TCUP].is_none() {
@@ -238,13 +246,6 @@ fn build(name: &str) -> Term {
     t
 }
 
-/// The colour capabilities of a compiled terminfo entry.
-struct TermInfoColours {
-    colours: i32,
-    setaf: Option<String>,
-    setab: Option<String>,
-}
-
 /// Finds `name` in the terminfo database as ncurses searches it.
 fn terminfo_path(name: &str) -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
@@ -252,16 +253,19 @@ fn terminfo_path(name: &str) -> Option<std::path::PathBuf> {
     if name.contains('/') {
         return None;
     }
+    // The shell's parameters are its environment: a TERMINFO set before
+    // TERM is assigned applies, as it does for ncurses under zsh.
+    let var = |name: &str| crate::shell::var_get_opt(name).filter(|v| !v.is_empty());
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(d) = std::env::var_os("TERMINFO") {
+    if let Some(d) = var("TERMINFO") {
         dirs.push(d.into());
     }
-    if let Some(h) = std::env::var_os("HOME") {
+    if let Some(h) = var("HOME") {
         dirs.push(PathBuf::from(h).join(".terminfo"));
     }
     let system = ["/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo"];
-    match std::env::var("TERMINFO_DIRS") {
-        Ok(list) => {
+    match var("TERMINFO_DIRS") {
+        Some(list) => {
             for d in list.split(':') {
                 if d.is_empty() {
                     dirs.extend(system.iter().map(PathBuf::from));
@@ -270,7 +274,7 @@ fn terminfo_path(name: &str) -> Option<std::path::PathBuf> {
                 }
             }
         }
-        Err(_) => dirs.extend(system.iter().map(PathBuf::from)),
+        None => dirs.extend(system.iter().map(PathBuf::from)),
     }
     dirs.push("/usr/lib/terminfo".into());
     dirs.into_iter().find_map(|d| {
@@ -278,62 +282,6 @@ fn terminfo_path(name: &str) -> Option<std::path::PathBuf> {
             .into_iter()
             .map(|sub| d.join(sub).join(name))
             .find(|p| p.is_file())
-    })
-}
-
-/// Reads `colors`, `setaf` and `setab` from a compiled terminfo entry
-/// (term(5): the legacy format and the 32-bit-number one).
-fn read_terminfo(name: &str) -> Option<TermInfoColours> {
-    const COLORS: usize = 13;
-    const SETAF: usize = 359;
-    const SETAB: usize = 360;
-    let data = std::fs::read(terminfo_path(name)?).ok()?;
-    let short = |i: usize| -> Option<i32> {
-        let b = data.get(i..i + 2)?;
-        Some(i16::from_le_bytes([b[0], b[1]]) as i32)
-    };
-    let num_size = match short(0)? {
-        0o432 => 2,
-        0o1036 => 4,
-        _ => return None,
-    };
-    let [names, bools, nums, strs] = [1, 2, 3, 4].map(|k| short(k * 2).unwrap_or(-1));
-    if [names, bools, nums, strs].iter().any(|&n| n < 0) {
-        return None;
-    }
-    let (names, bools, nums, strs) = (names as usize, bools as usize, nums as usize, strs as usize);
-    let mut off = 12 + names + bools;
-    off += off % 2;
-    let nums_at = off;
-    let strs_at = nums_at + nums * num_size;
-    let table_at = strs_at + strs * 2;
-    let colours = if COLORS < nums {
-        let at = nums_at + COLORS * num_size;
-        let b = data.get(at..at + num_size)?;
-        if num_size == 2 {
-            i16::from_le_bytes([b[0], b[1]]) as i32
-        } else {
-            i32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        }
-    } else {
-        -1
-    };
-    let string = |idx: usize| -> Option<String> {
-        if idx >= strs {
-            return None;
-        }
-        let o = short(strs_at + idx * 2)?;
-        if o < 0 {
-            return None;
-        }
-        let s = data.get(table_at + o as usize..)?;
-        let end = s.iter().position(|&c| c == 0)?;
-        Some(String::from_utf8_lossy(&s[..end]).into_owned())
-    };
-    Some(TermInfoColours {
-        colours,
-        setaf: string(SETAF),
-        setab: string(SETAB),
     })
 }
 
@@ -349,8 +297,13 @@ pub(super) fn reload() {
     });
 }
 
+// The description as last loaded. Drawing asks thousands of times per
+// refresh, so $TERM is looked at again only by reload(), which each
+// refresh and each parameter lookup starts with.
 fn with<R>(f: impl FnOnce(&Term) -> R) -> R {
-    reload();
+    if TERM.with(|t| t.borrow().is_none()) {
+        reload();
+    }
     TERM.with(|t| f(t.borrow().as_ref().expect("terminal description")))
 }
 
@@ -374,6 +327,8 @@ pub(super) fn hasam() -> bool {
 /// As in zsh, none on a terminal type that is not known, and each only
 /// where the terminal has it (`TERM=dumb` has none).
 pub fn prompt_styles() -> [bool; 4] {
+    // A prompt can be expanded with no refresh before it.
+    reload();
     with(|t| {
         let can = |cap: usize| t.known && t.caps[cap].is_some();
         [
@@ -430,10 +385,25 @@ fn tputs(s: &str) -> String {
 
 /// tgoto(cap, arg, arg) for terminfo strings: a small tparm.
 fn tparm(fmt: &str, arg: i32) -> String {
+    tparm_n(fmt, &[arg, arg])
+}
+
+/// tparm() with up to nine parameters.
+fn tparm_n(fmt: &str, args: &[i32]) -> String {
     let b = fmt.as_bytes();
     let mut out: Vec<u8> = Vec::new();
     let mut stack: Vec<i32> = Vec::new();
-    let mut params = [arg, arg];
+    let mut params = [0i32; 9];
+    for (p, a) in params.iter_mut().zip(args) {
+        *p = *a;
+    }
+    // %P and %g: the dynamic (a-z) and static (A-Z) variables.
+    let mut vars = [0i32; 52];
+    let var = |c: u8| match c {
+        b'a'..=b'z' => Some((c - b'a') as usize),
+        b'A'..=b'Z' => Some((c - b'A') as usize + 26),
+        _ => None,
+    };
     let mut i = 0;
     // Skips a conditional branch: to the matching %e (when `to_else`) or %;.
     let skip = |i: &mut usize, to_else: bool| {
@@ -473,6 +443,54 @@ fn tparm(fmt: &str, arg: i32) -> String {
                 stack.push(params.get(n).copied().unwrap_or(0));
             }
             b'd' => out.extend(stack.pop().unwrap_or(0).to_string().bytes()),
+            // printf-style output: %2d, %03d, %x, ...
+            b':' | b'#' | b' ' | b'.' | b'0'..=b'9' | b'o' | b'x' | b'X' | b's' => {
+                let start = i - 1;
+                while i <= b.len() && !matches!(b[i - 1], b'd' | b'o' | b'x' | b'X' | b's') {
+                    i += 1;
+                }
+                let spec = &fmt[start..(i - 1).min(b.len())];
+                let conv = b.get(i - 1).copied().unwrap_or(b'd');
+                let spec = spec.trim_start_matches(':');
+                let (flags, rest) =
+                    spec.split_at(spec.len() - spec.trim_start_matches(['-', '+', '#', ' ']).len());
+                let zero = rest.starts_with('0');
+                let width = rest
+                    .split('.')
+                    .next()
+                    .and_then(|w| w.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let v = stack.pop().unwrap_or(0);
+                let text = match conv {
+                    b'o' => format!("{:o}", v),
+                    b'x' => format!("{:x}", v),
+                    b'X' => format!("{:X}", v),
+                    _ => v.to_string(),
+                };
+                let pad = width.saturating_sub(text.len());
+                if flags.contains('-') {
+                    out.extend(text.bytes());
+                    out.extend(std::iter::repeat_n(b' ', pad));
+                } else {
+                    out.extend(std::iter::repeat_n(if zero { b'0' } else { b' ' }, pad));
+                    out.extend(text.bytes());
+                }
+            }
+            b'P' => {
+                let v = stack.pop().unwrap_or(0);
+                if let Some(k) = b.get(i).copied().and_then(var) {
+                    vars[k] = v;
+                }
+                i += 1;
+            }
+            b'g' => {
+                stack.push(b.get(i).copied().and_then(var).map_or(0, |k| vars[k]));
+                i += 1;
+            }
+            b'l' => {
+                let v = stack.pop().unwrap_or(0);
+                stack.push(v.to_string().len() as i32);
+            }
             b'c' => out.push(stack.pop().unwrap_or(0) as u8),
             b'i' => {
                 params[0] += 1;
@@ -622,118 +640,174 @@ const TERMINFO_MAP: &[(&str, &str)] = &[
     ("cnorm", "ve"),
 ];
 
-pub fn termcap_lookup(key: &str) -> Option<String> {
-    with(|t| match key {
-        "Co" => (t.colours >= 0).then(|| t.colours.to_string()),
-        "li" => Some(
-            crate::shell::var_get_opt("LINES")
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "24".to_string()),
-        ),
-        "co" => Some(
-            crate::shell::var_get_opt("COLUMNS")
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "80".to_string()),
-        ),
-        "am" => t.am.then(|| "yes".to_string()),
-        _ => NAMES
-            .iter()
-            .position(|&n| n == key)
-            .and_then(|i| t.caps[i].clone()),
+// A capability by terminfo name or termcap code. The size of the screen
+// is the shell's, as curses reports the window's and not the entry's.
+fn lookup_cap(key: &str, termcap: bool) -> Option<Cap> {
+    let size = |var: &str, def: i32| {
+        crate::shell::var_get_opt(var)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(def)
+    };
+    let [lines, cols, colours] = if termcap {
+        ["li", "co", "Co"]
+    } else {
+        ["lines", "cols", "colors"]
+    };
+    if key == lines {
+        return Some(Cap::Num(size("LINES", 24)));
+    }
+    if key == cols {
+        return Some(Cap::Num(size("COLUMNS", 80)));
+    }
+    reload();
+    with(|t| match &t.info {
+        Some(info) => info.cap(key, termcap),
+        // No entry for this terminal: what the built-in description has.
+        None if key == colours => (t.colours >= 0).then_some(Cap::Num(t.colours)),
+        None if key == "am" => Some(Cap::Flag(t.am)),
+        None => {
+            let code = if termcap {
+                key
+            } else {
+                TERMINFO_MAP.iter().find(|(ti, _)| *ti == key)?.1
+            };
+            let i = NAMES.iter().position(|&n| n == code)?;
+            t.caps[i].clone().map(Cap::Str)
+        }
     })
+}
+
+pub fn termcap_lookup(key: &str) -> Option<String> {
+    lookup_cap(key, true).map(Cap::text)
 }
 
 pub fn terminfo_lookup(key: &str) -> Option<String> {
-    match key {
-        "colors" => with(|t| (t.colours >= 0).then(|| t.colours.to_string())),
-        "lines" => termcap_lookup("li"),
-        "cols" => termcap_lookup("co"),
-        "am" => with(|t| t.am.then(|| "yes".to_string())),
-        _ => TERMINFO_MAP
-            .iter()
-            .find(|(ti, _)| *ti == key)
-            .and_then(|(_, tc)| termcap_lookup(tc)),
+    lookup_cap(key, false).map(Cap::text)
+}
+
+fn entries(termcap: bool) -> Vec<(String, String)> {
+    reload();
+    let listed = with(|t| t.info.as_ref().map(|info| info.entries(termcap)));
+    let mut out = listed.unwrap_or_else(|| {
+        let names: Vec<&str> = if termcap {
+            ["Co", "am"].into_iter().chain(NAMES).collect()
+        } else {
+            ["colors", "am"]
+                .into_iter()
+                .chain(TERMINFO_MAP.iter().map(|(ti, _)| *ti))
+                .collect()
+        };
+        names
+            .into_iter()
+            .filter_map(|n| Some((n.to_string(), lookup_cap(n, termcap)?.text())))
+            .collect()
+    });
+    // The screen's size is always there, whatever the entry says.
+    for name in if termcap {
+        ["co", "li"]
+    } else {
+        ["cols", "lines"]
+    } {
+        let Some(v) = lookup_cap(name, termcap).map(Cap::text) else {
+            continue;
+        };
+        match out.iter_mut().find(|(k, _)| k == name) {
+            Some(e) => e.1 = v,
+            None => out.push((name.to_string(), v)),
+        }
     }
+    out
 }
 
 pub fn termcap_entries() -> Vec<(String, String)> {
-    with(|t| {
-        let mut out = Vec::new();
-        if t.colours >= 0 {
-            out.push(("Co".to_string(), t.colours.to_string()));
-        }
-        if t.am {
-            out.push(("am".to_string(), "yes".to_string()));
-        }
-        for (i, &name) in NAMES.iter().enumerate() {
-            if let Some(ref val) = t.caps[i] {
-                out.push((name.to_string(), val.clone()));
-            }
-        }
-        out
-    })
+    entries(true)
 }
 
 pub fn terminfo_entries() -> Vec<(String, String)> {
-    with(|t| {
-        let mut out = Vec::new();
-        if t.colours >= 0 {
-            out.push(("colors".to_string(), t.colours.to_string()));
-        }
-        if t.am {
-            out.push(("am".to_string(), "yes".to_string()));
-        }
-        for &(ti, tc) in TERMINFO_MAP {
-            if let Some(i) = NAMES.iter().position(|&n| n == tc) {
-                if let Some(ref val) = t.caps[i] {
-                    out.push((ti.to_string(), val.clone()));
-                }
-            }
-        }
-        out
-    })
+    entries(false)
 }
 
-fn run_echo_cap(builtin: &str, words: &[String], is_terminfo: bool) -> i32 {
-    let Some(cap) = words.get(1) else {
-        crate::shell::builtin_err(builtin, "not enough arguments");
-        return 1;
-    };
-    let is_num = if is_terminfo {
-        matches!(cap.as_str(), "colors" | "lines" | "cols")
-    } else {
-        matches!(cap.as_str(), "Co" | "li" | "co")
-    };
-    let val = if is_terminfo {
-        terminfo_lookup(cap)
-    } else {
-        termcap_lookup(cap)
-    };
-    let Some(val) = val else {
-        crate::shell::builtin_err(builtin, &format!("no such capability: {}", cap));
-        return 1;
-    };
-    if is_num {
-        crate::sys::out(&format!("{}\n", val));
-        return 0;
-    }
-    let a1 = words
-        .get(2)
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(0);
-    let formatted = if words.len() > 2 {
-        tparm(&val, a1)
-    } else {
-        tputs(&val)
-    };
-    crate::sys::out(&formatted);
-    0
+// C's atoi(): the leading number, or 0.
+fn atoi(s: &str) -> i32 {
+    let s = s.trim_start();
+    let end = s
+        .char_indices()
+        .find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && matches!(c, '-' | '+'))))
+        .map_or(s.len(), |(i, _)| i);
+    s[..end].parse().unwrap_or(0)
 }
 
 pub fn builtin_echoti(words: &[String]) -> i32 {
-    run_echo_cap("echoti", words, true)
+    let Some(cap) = words.get(1) else {
+        crate::shell::builtin_err("echoti", "not enough arguments");
+        return 1;
+    };
+    let val = match lookup_cap(cap, false) {
+        Some(Cap::Str(s)) if !s.is_empty() => s,
+        Some(Cap::Str(_)) | None => {
+            crate::shell::builtin_err("echoti", &format!("no such terminfo capability: {}", cap));
+            return 1;
+        }
+        Some(other) => {
+            crate::sys::out(&format!("{}\n", other.text()));
+            return 0;
+        }
+    };
+    let args: Vec<i32> = words[2..].iter().map(|s| atoi(s)).collect();
+    if args.len() > 9 {
+        crate::shell::builtin_err("echoti", "too many arguments");
+        return 1;
+    }
+    crate::sys::out(&if args.is_empty() {
+        tputs(&val)
+    } else {
+        tputs(&tparm_n(&val, &args))
+    });
+    0
 }
 
 pub fn builtin_echotc(words: &[String]) -> i32 {
-    run_echo_cap("echotc", words, false)
+    let Some(cap) = words.get(1) else {
+        crate::shell::builtin_err("echotc", "not enough arguments");
+        return 1;
+    };
+    let val = match lookup_cap(cap, true) {
+        Some(Cap::Str(s)) if !s.is_empty() => s,
+        Some(Cap::Str(_)) | None => {
+            crate::shell::builtin_err("echotc", &format!("no such capability: {}", cap));
+            return 1;
+        }
+        Some(other) => {
+            crate::sys::out(&format!("{}\n", other.text()));
+            return 0;
+        }
+    };
+    // zsh counts the arguments the string takes by its conversions.
+    let b = val.as_bytes();
+    let argct = (0..b.len().saturating_sub(1))
+        .filter(|&i| b[i] == b'%' && matches!(b[i + 1], b'd' | b'2' | b'3' | b'.' | b'+'))
+        .count();
+    let args = &words[2..];
+    if args.len() != argct {
+        crate::shell::builtin_err(
+            "echotc",
+            if args.len() < argct {
+                "not enough arguments"
+            } else {
+                "too many arguments"
+            },
+        );
+        return 1;
+    }
+    crate::sys::out(&if argct == 0 {
+        tputs(&val)
+    } else {
+        // As zsh's tgoto(): <lines> <columns> for `cm`.
+        let first = atoi(&args[0]);
+        tputs(&tparm_n(
+            &val,
+            &[first, args.get(1).map_or(first, |s| atoi(s))],
+        ))
+    });
+    0
 }

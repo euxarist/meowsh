@@ -2,8 +2,9 @@
 //! arrays, each carrying zsh attributes (`typeset` flags), plus the
 //! function-local scopes that `local` and `typeset` create.
 
+use crate::fxhash::HashMap;
 use crate::types::Shell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 pub const EXPORT: u32 = 1 << 0;
 pub const READONLY: u32 = 1 << 1;
@@ -646,7 +647,7 @@ impl Shell {
             self.params.insert(name.clone(), shown);
             self.private_stash.push((depth, name, p));
         }
-        self.local_scopes.push(HashMap::new());
+        self.local_scopes.push(HashMap::default());
         if function {
             self.private_frames.push((depth, base));
             self.private_base = depth + 1;
@@ -723,7 +724,20 @@ impl Shell {
                 p.ref_level = bound;
                 (!base.is_empty()).then_some((p.level, base, bound))
             };
-        let visible_keys: Vec<String> = self.params.keys().cloned().collect();
+        // Only the references bound deeper than here: this runs on every
+        // return, and most shells have no namerefs at all.
+        let stale = |p: &Param| {
+            p.attrs & NAMEREF != 0
+                && p.attrs & UNSET == 0
+                && p.attrs & UPPER == 0
+                && p.ref_level.is_some_and(|b| b > depth)
+        };
+        let visible_keys: Vec<String> = self
+            .params
+            .iter()
+            .filter(|(_, p)| stale(p))
+            .map(|(k, _)| k.clone())
+            .collect();
         for k in visible_keys {
             if let Some(mut p) = self.params.remove(&k) {
                 if let Some((lvl, base, bound)) = rebind_one(self, &k, &mut p) {
@@ -741,15 +755,8 @@ impl Shell {
         for j in 0..self.local_scopes.len() {
             let keys: Vec<String> = self.local_scopes[j]
                 .iter()
-                .filter_map(|(k, v)| {
-                    v.as_ref().and_then(|p| {
-                        (p.attrs & NAMEREF != 0
-                            && p.attrs & UNSET == 0
-                            && p.attrs & UPPER == 0
-                            && p.ref_level.is_some_and(|b| b > depth))
-                        .then(|| k.clone())
-                    })
-                })
+                .filter(|(_, v)| v.as_ref().is_some_and(stale))
+                .map(|(k, _)| k.clone())
                 .collect();
             for k in keys {
                 if let Some(Some(mut p)) = self.local_scopes[j].remove(&k) {

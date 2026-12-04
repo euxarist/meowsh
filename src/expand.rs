@@ -381,6 +381,37 @@ fn bounds(found: Option<usize>, len: usize) -> (usize, usize) {
     }
 }
 
+// The body of a `${...}` in double quotes or a here-document, where `\}`
+// is a literal `}`. Nested quotes and substitutions keep their text: a
+// nested `${...}` drops its own backslashes when it is expanded.
+fn unescape_quoted_braces(body: &[char]) -> std::borrow::Cow<'_, [char]> {
+    if crate::lexer::nofork_start(body.first()) || !body.windows(2).any(|w| w == ['\\', '}']) {
+        return std::borrow::Cow::Borrowed(body);
+    }
+    let n = body.len();
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let end = match body[i] {
+            '\\' if body.get(i + 1) == Some(&'}') => {
+                out.push('}');
+                i += 2;
+                continue;
+            }
+            '\\' => Some(i + 2),
+            '"' => scan_dquote(body, i),
+            '`' => scan_bquote(body, i),
+            '$' if body.get(i + 1) == Some(&'{') => scan_brace(body, i + 1, true),
+            '$' if body.get(i + 1) == Some(&'(') => scan_paren(body, i + 1),
+            _ => Some(i + 1),
+        }
+        .map_or(n, |e| e.min(n));
+        out.extend_from_slice(&body[i..end]);
+        i = end;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 fn walk(chars: &[char], mode: Mode, ctx: &mut Ctx) -> ExpResult<()> {
     let n = chars.len();
     let lit = if mode == Mode::Unquoted {
@@ -896,7 +927,7 @@ fn expand_dollar(chars: &[char], i: usize, mode: Mode, ctx: &mut Ctx) -> ExpResu
     };
     match next {
         '{' => {
-            let (ie, end) = bounds(scan_brace(chars, i + 1, mode == Mode::Dq), n);
+            let (ie, end) = bounds(scan_brace(chars, i + 1, mode != Mode::Unquoted), n);
             if ie == n {
                 return fail("bad substitution");
             }
@@ -910,7 +941,11 @@ fn expand_dollar(chars: &[char], i: usize, mode: Mode, ctx: &mut Ctx) -> ExpResu
             {
                 return fail("parse error near `}'");
             }
-            expand_braced(&chars[i + 2..ie], mode, ctx)?;
+            if mode == Mode::Unquoted {
+                expand_braced(&chars[i + 2..ie], mode, ctx)?;
+            } else {
+                expand_braced(&unescape_quoted_braces(&chars[i + 2..ie]), mode, ctx)?;
+            }
             Ok(end)
         }
         // zsh's old `$[expr]`, the same as `$((expr))`.
@@ -4481,12 +4516,16 @@ fn braced_inner(body: &[char], mode: Mode) -> ExpResult<Val> {
             }
         }
     } else if body.get(i) == Some(&'$') && body.get(i + 1) == Some(&'{') {
-        let Some(end) = scan_brace(body, i + 1, false) else {
+        let Some(end) = scan_brace(body, i + 1, mode != Mode::Unquoted) else {
             return bad();
         };
         // A nested expansion is quoted when the outer one is, so a split
         // in it keeps empty fields.
-        val = braced(&body[i + 2..end - 1], mode)?;
+        val = if mode == Mode::Unquoted {
+            braced(&body[i + 2..end - 1], mode)?
+        } else {
+            braced(&unescape_quoted_braces(&body[i + 2..end - 1]), mode)?
+        };
         // In double quotes a nested array joins unless it has its own (@),
         // (A), or split flag (`Val::List(_, false)`).
         let inner_at = body.get(i + 2) == Some(&'(')
@@ -6237,7 +6276,7 @@ fn validate_walk(chars: &[char], mode: Mode) -> ExpResult<()> {
             '`' => i = scan_bquote(chars, i).unwrap_or(n),
             '$' if i + 1 < n => match chars[i + 1] {
                 '{' => {
-                    let Some(end) = scan_brace(chars, i + 1, mode == Mode::Dq) else {
+                    let Some(end) = scan_brace(chars, i + 1, mode != Mode::Unquoted) else {
                         return fail("bad substitution");
                     };
                     validate_braced(&chars[i + 2..end - 1], mode)?;
@@ -6311,7 +6350,7 @@ fn validate_braced(body: &[char], mode: Mode) -> ExpResult<()> {
         validate_walk(&body[i + 1..end - 1], Mode::Dq)?;
         i = end;
     } else if body.get(i) == Some(&'$') && body.get(i + 1) == Some(&'{') {
-        let Some(end) = scan_brace(body, i + 1, false) else {
+        let Some(end) = scan_brace(body, i + 1, mode != Mode::Unquoted) else {
             return fail("bad substitution");
         };
         validate_braced(&body[i + 2..end - 1], mode)?;

@@ -161,7 +161,10 @@ and builtins include:
   `echotc`), zsh/terminfo (`$terminfo`, `echoti`), zsh/nearcolor,
   zsh/watch (`WATCH`/`watch`), zsh/pcre (`pcre_compile`, `pcre_match`,
   `-pcre-match`, `REMATCH_PCRE` via `libpcre2-8`), zsh/db/gdbm (`ztie`,
-  `zuntie`, `zgdbmpath`, `$zgdbm_tied` via `libgdbm`), zsh/random and
+  `zuntie`, `zgdbmpath`, `$zgdbm_tied` via `libgdbm`), zsh/files (`zf_rm`,
+  `zf_mkdir`, `zf_mv`, `zf_ln`, `zf_chmod`, `zf_chown` and the rest, also
+  under their plain names, once loaded), zsh/net/socket (`zsocket`),
+  zsh/random and
   the completion modules. `zmodload`
   tracks them as zsh does (features, `-F`, autoloads, `-u`); a module's
   builtins work without loading it until `zmodload` is given that
@@ -215,6 +218,58 @@ Reinstalling meowsh replaces the binary under shells that are still
 running, so the kernel reports their path as `meowsh (deleted)`. That path
 no longer matches `/etc/shells`, so those windows fall back to `$HOME`
 until you open a fresh shell.
+
+## Benchmarks
+
+`scripts/bench.sh` times meowsh against zsh with
+[hyperfine](https://github.com/sharkdp/hyperfine): startup, a set of
+scripts, and loading oh-my-zsh, powerlevel10k and starship. It fetches the
+frameworks at fixed commits into `target/bench`, gives every run an empty
+environment and its own `$HOME`, and checks that both shells exit 0 with
+the same output before timing them.
+
+```bash
+cargo build --release
+scripts/bench.sh                  # every case, Markdown table on stdout
+scripts/bench.sh startup omz      # only these cases
+scripts/bench.sh --zsh ../zsh/Src/zsh --min-runs 50
+```
+
+Results from one run; lower is better, and the last column is how many
+times longer meowsh takes.
+
+| Case | zsh (ms) | meowsh (ms) | meowsh / zsh |
+| --- | ---: | ---: | ---: |
+| Startup, no startup files (`-f -c exit`) | 2.5 ± 0.1 | 3.6 ± 0.2 | 1.41 |
+| Interactive startup, empty `.zshrc` (`-i -c exit`) | 2.6 ± 0.2 | 3.5 ± 0.2 | 1.34 |
+| Script: arithmetic loop, 300k iterations | 68.2 ± 1.3 | 872.1 ± 10.9 | 12.78 |
+| Script: parameter expansion, 30k iterations | 145.0 ± 1.5 | 548.3 ± 5.4 | 3.78 |
+| Script: recursive function calls, `fib 21` | 132.3 ± 2.4 | 498.0 ± 7.8 | 3.76 |
+| Script: array and hash updates, 20k elements | 114.6 ± 1.0 | 3351.8 ± 62.0 | 29.25 |
+| Script: recursive globbing, 30 passes | 120.6 ± 1.1 | 228.1 ± 2.5 | 1.89 |
+| Script: 2000 command substitutions | 329.2 ± 4.6 | 346.6 ± 5.9 | 1.05 |
+| Script: 1000 external commands | 1854.2 ± 78.4 | 2105.9 ± 527.7 | 1.14 |
+| Script: `read` loop over 40k lines | 142.7 ± 1.3 | 273.4 ± 5.4 | 1.92 |
+| oh-my-zsh, `git` plugin, load (`-i -c exit`) | 21.9 ± 0.9 | 163.4 ± 5.3 | 7.46 |
+| powerlevel10k, lean style, load (`-i -c exit`) [^err] | 11.2 ± 0.7 | 157.2 ± 2.0 | 14.10 |
+| starship, load (`-i -c exit`) | 6.6 ± 0.9 | 7.3 ± 0.8 | 1.11 |
+
+[^err]: meowsh printed errors that zsh did not; see the notes below.
+
+- zsh 5.9.2 (x86_64-ubuntu-linux-gnu), Intel Core Ultra 7 265KF, Linux 7.3
+- hyperfine 2.0.0: at least 20 runs after 5 warmups, mean ± standard
+  deviation
+
+Notes:
+
+- The framework cases measure loading the configuration and exiting, not
+  drawing a prompt.
+- powerlevel10k loaded, but meowsh reported that the `zsh/net/socket` and
+  `zsh/files` modules were missing. It has both now; the row has not been
+  measured again.
+- The oh-my-zsh configuration sets `ZSH_DISABLE_COMPFIX=true`, so the
+  permissions of the checkout are not part of what is measured.
+- The external commands row was noisy for meowsh in this run.
 
 ## Development
 

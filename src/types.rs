@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use crate::fxhash::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 pub const OPT_ALLEXPORT: u32 = 1 << 0;
@@ -137,7 +138,7 @@ pub struct Shell {
     // Zsh-style named options (setopt/unsetopt). Keys are normalized to
     // lowercase with underscores stripped. Most are stubs for Phase 1;
     // the subset that maps to a legacy OPT_* flag also toggles that flag.
-    pub named_opts: HashMap<String, bool>,
+    pub named_opts: crate::options::OptSet,
     // Directory stack used by pushd/popd/dirs.
     pub dir_stack: Vec<String>,
     // Coprocess pipes: (write end to its input, read end of its output).
@@ -163,7 +164,7 @@ impl Shell {
             login_shell: false,
             job_control: false,
             in_subshell: false,
-            params: HashMap::from([
+            params: HashMap::from_iter([
                 (
                     ALIASES.to_string(),
                     crate::params::Param::with(crate::params::Value::Assoc(BTreeMap::new())),
@@ -181,8 +182,8 @@ impl Shell {
             ps2: String::from("> "),
             cur_prompt: String::new(),
             history_file: String::new(),
-            traps: HashMap::new(),
-            functions: HashMap::new(),
+            traps: HashMap::default(),
+            functions: HashMap::default(),
 
             loop_depth: 0,
             func_depth: 0,
@@ -200,12 +201,12 @@ impl Shell {
             private_stash: Vec::new(),
             private_frames: Vec::new(),
             private_base: 0,
-            named_opts: HashMap::new(),
+            named_opts: crate::options::OptSet::default(),
             dir_stack: Vec::new(),
             coproc: None,
             source_file: None,
             script_name: "zsh".to_string(),
-            cmd_hash: HashMap::new(),
+            cmd_hash: HashMap::default(),
         }
     }
 

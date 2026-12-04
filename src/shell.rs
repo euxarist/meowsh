@@ -178,7 +178,10 @@ pub fn shell_init() {
         .unwrap_or(0)
         .max(0)
         + 1;
-    set(&mut shell, "SHLVL", shlvl.to_string(), EXPORT);
+    set(&mut shell, "SHLVL", shlvl.to_string(), EXPORT | INTEGER);
+    if let Some(p) = shell.params.get_mut("SHLVL") {
+        p.base = 10;
+    }
     if let Some(pwd) = initial_pwd(shell.scalar("PWD")) {
         set(&mut shell, "PWD", pwd, EXPORT);
     }
@@ -471,15 +474,76 @@ pub fn in_eval_context<R>(ctx: &'static str, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// What zsh gives a shell whose environment lacks them: LOGNAME, OLDPWD
+/// and, unless it emulates another shell, HOME, all exported, and TTY.
+/// compaudit, for one, asks `getent` about $LOGNAME.
+pub fn startup_defaults(s: &mut Shell, native: bool) {
+    let pw = crate::sys::getpwuid(crate::sys::getuid());
+    let text = |b: Option<Vec<u8>>| b.map(|b| bytes_to_zstr(&b));
+    let (user, dir) = pw.map_or((None, None), |pw| (text(pw.name), text(pw.dir)));
+    let export = |s: &mut Shell, name: &str, default: String| match s.params.get_mut(name) {
+        Some(p) => p.attrs |= EXPORT,
+        None => {
+            let mut p = Param::scalar(default);
+            p.attrs = EXPORT;
+            s.params.insert(name.to_string(), p);
+        }
+    };
+    let login = crate::sys::getlogin().or(user).unwrap_or_default();
+    export(s, "LOGNAME", login);
+    if native {
+        export(s, "HOME", dir.unwrap_or_else(|| "/".to_string()));
+        if s.history_file.is_empty() {
+            if let Some(home) = s.scalar("HOME").filter(|h| !h.is_empty()) {
+                s.history_file = PathBuf::from(home)
+                    .join(".meowsh_history")
+                    .to_string_lossy()
+                    .to_string();
+            }
+        }
+    }
+    if let Some(pwd) = s.scalar("PWD").map(str::to_string) {
+        export(s, "OLDPWD", pwd);
+    }
+    // The terminal on standard input or output, else the controlling one.
+    let tty = [0, 1]
+        .into_iter()
+        .find(|&fd| crate::sys::isatty(fd))
+        .and_then(crate::sys::ttyname)
+        .or_else(|| {
+            let fd = crate::sys::open(c"/dev/tty", libc::O_RDWR | libc::O_NOCTTY, 0);
+            (fd >= 0).then(|| {
+                let name = crate::sys::ttyname(fd);
+                crate::sys::close(fd);
+                name
+            })?
+        })
+        .unwrap_or_default();
+    s.params.insert("TTY".to_string(), Param::scalar(tty));
+}
+
+/// Runs `f` as zsh runs what happens between commands (reading a line,
+/// the prompt hooks): outside the `toplevel` context, which covers only
+/// the commands themselves.
+pub fn outside_toplevel<R>(f: impl FnOnce() -> R) -> R {
+    let saved = EVAL_CONTEXT
+        .lock()
+        .ok()
+        .and_then(|mut c| (c.as_slice() == ["toplevel"]).then(|| std::mem::take(&mut *c)));
+    let r = f();
+    if let Some(saved) = saved {
+        if let Ok(mut c) = EVAL_CONTEXT.lock() {
+            *c = saved;
+        }
+    }
+    r
+}
+
 pub fn eval_context() -> Vec<String> {
-    let mut v: Vec<String> = EVAL_CONTEXT
+    EVAL_CONTEXT
         .lock()
         .map(|c| c.iter().map(|s| s.to_string()).collect())
-        .unwrap_or_default();
-    if v.is_empty() {
-        v.push("toplevel".to_string());
-    }
-    v
+        .unwrap_or_default()
 }
 
 /// `typeset -F SECONDS`: $SECONDS counts fractions of a second.

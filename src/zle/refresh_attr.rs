@@ -245,6 +245,7 @@ fn load_nearcolor() -> bool {
 /// `zsh/nearcolor` when the terminal is not truecolor.
 pub fn prompt_hex_color(r: u8, g: u8, b: u8, is_fg: bool) -> String {
     let prefix = if is_fg { 38 } else { 48 };
+    term::reload();
     if truecolor_terminal() {
         return format!("\x1b[{};2;{};{};{}m", prefix, r, g, b);
     }

@@ -374,6 +374,18 @@ pub fn tcsetpgrp(fd: i32, pgid: i32) -> i32 {
     unsafe { libc::tcsetpgrp(fd, pgid) }
 }
 
+/// The name the user logged in as on the controlling terminal.
+pub fn getlogin() -> Option<String> {
+    // SAFETY: a non-null result is a NUL-terminated string, copied here
+    // before anything else can call getlogin().
+    unsafe {
+        let p = libc::getlogin();
+        (!p.is_null())
+            .then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+    }
+}
+
 pub fn ttyname(fd: i32) -> Option<String> {
     // SAFETY: a non-null result is a NUL-terminated string, copied here
     // before anything else can call ttyname().
@@ -528,6 +540,7 @@ pub struct Passwd {
     pub name: Option<Vec<u8>>,
     pub dir: Option<Vec<u8>>,
     pub uid: u32,
+    pub gid: u32,
 }
 
 // SAFETY (caller): pw is null or points at a passwd whose strings are
@@ -542,6 +555,7 @@ unsafe fn passwd_from(pw: *const libc::passwd) -> Option<Passwd> {
         name: copy((*pw).pw_name),
         dir: copy((*pw).pw_dir),
         uid: (*pw).pw_uid,
+        gid: (*pw).pw_gid,
     })
 }
 
@@ -589,6 +603,134 @@ pub fn group_name(gid: u32) -> Option<Vec<u8>> {
     }
 }
 
+// ---- files relative to a directory -------------------------------------------
+//
+// Each returns the errno on failure. `dirfd` is an open directory, or
+// libc::AT_FDCWD for the current one.
+
+fn at_result(r: i32) -> Result<(), i32> {
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(errno())
+    }
+}
+
+/// Opens the directory `name`, refusing a symbolic link.
+pub fn open_dir_at(dirfd: i32, name: &CStr) -> Result<i32, i32> {
+    let flags =
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: name is NUL-terminated.
+    let fd = unsafe { libc::openat(dirfd, name.as_ptr(), flags) };
+    if fd < 0 {
+        Err(errno())
+    } else {
+        Ok(fd)
+    }
+}
+
+/// The mode of `name` itself, not of what a symbolic link points at.
+pub fn lstat_mode_at(dirfd: i32, name: &CStr) -> Result<libc::mode_t, i32> {
+    // SAFETY: stat is plain integers, and fstatat fills one.
+    unsafe {
+        let mut st: libc::stat = std::mem::zeroed();
+        at_result(libc::fstatat(
+            dirfd,
+            name.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        ))?;
+        Ok(st.st_mode)
+    }
+}
+
+/// Removes `name`: a directory with `dir`, anything else without.
+pub fn unlink_at(dirfd: i32, name: &CStr, dir: bool) -> Result<(), i32> {
+    let flags = if dir { libc::AT_REMOVEDIR } else { 0 };
+    // SAFETY: name is NUL-terminated.
+    at_result(unsafe { libc::unlinkat(dirfd, name.as_ptr(), flags) })
+}
+
+pub fn chmod_at(dirfd: i32, name: &CStr, mode: u32) -> Result<(), i32> {
+    // SAFETY: name is NUL-terminated.
+    at_result(unsafe { libc::fchmodat(dirfd, name.as_ptr(), mode as libc::mode_t, 0) })
+}
+
+/// Changes the owner and group of `name`, or of the link itself with
+/// `nofollow`. An id of u32::MAX is left as it is.
+pub fn chown_at(dirfd: i32, name: &CStr, uid: u32, gid: u32, nofollow: bool) -> Result<(), i32> {
+    let flags = if nofollow {
+        libc::AT_SYMLINK_NOFOLLOW
+    } else {
+        0
+    };
+    // SAFETY: name is NUL-terminated.
+    at_result(unsafe { libc::fchownat(dirfd, name.as_ptr(), uid, gid, flags) })
+}
+
+pub fn writable_at(dirfd: i32, name: &CStr) -> bool {
+    // SAFETY: name is NUL-terminated.
+    unsafe { libc::faccessat(dirfd, name.as_ptr(), libc::W_OK, 0) == 0 }
+}
+
+/// The names in the open directory `fd`, without `.` and `..`.
+pub fn dir_names(fd: i32) -> Result<Vec<CString>, i32> {
+    let copy = dup_high(fd);
+    if copy < 0 {
+        return Err(errno());
+    }
+    // SAFETY: fdopendir takes over `copy`, closed by closedir; each entry's
+    // name is NUL-terminated and copied before the next readdir.
+    unsafe {
+        let dir = libc::fdopendir(copy);
+        if dir.is_null() {
+            let e = errno();
+            libc::close(copy);
+            return Err(e);
+        }
+        libc::rewinddir(dir);
+        let mut names = Vec::new();
+        loop {
+            let ent = libc::readdir(dir);
+            if ent.is_null() {
+                break;
+            }
+            let name = CStr::from_ptr((*ent).d_name.as_ptr());
+            if !matches!(name.to_bytes(), b"." | b"..") {
+                names.push(name.to_owned());
+            }
+        }
+        libc::closedir(dir);
+        Ok(names)
+    }
+}
+
+pub fn sync() {
+    // SAFETY: sync takes nothing and cannot fail.
+    unsafe { libc::sync() }
+}
+
+/// Accepts a connection on the listening Unix socket `fd`: the new
+/// descriptor and the peer's path, empty for a socket with no name.
+pub fn accept_unix(fd: i32) -> Result<(i32, Vec<u8>), i32> {
+    // SAFETY: sockaddr_un is plain integers, and accept fills at most
+    // the length given.
+    unsafe {
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        let mut len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        let new = libc::accept(fd, (&mut addr as *mut libc::sockaddr_un).cast(), &mut len);
+        if new < 0 {
+            return Err(errno());
+        }
+        let path = addr.sun_path.iter().map(|&c| c as u8);
+        Ok((new, path.take_while(|&c| c != 0).collect()))
+    }
+}
+
+/// Ends the sending side of the socket `fd`.
+pub fn shutdown_write(fd: i32) -> Result<(), i32> {
+    at_result(unsafe { libc::shutdown(fd, libc::SHUT_WR) })
+}
 // ---- locale, time and the rest ----------------------------------------------
 
 /// The system's message for `errno`.

@@ -161,12 +161,39 @@ const DESCS: &[ModDesc] = &[
         ]),
     },
     ModDesc {
+        name: "zsh/files",
+        features: Some(&[
+            "b:chgrp",
+            "b:chmod",
+            "b:chown",
+            "b:ln",
+            "b:mkdir",
+            "b:mv",
+            "b:rm",
+            "b:rmdir",
+            "b:sync",
+            "b:zf_chgrp",
+            "b:zf_chmod",
+            "b:zf_chown",
+            "b:zf_ln",
+            "b:zf_mkdir",
+            "b:zf_mv",
+            "b:zf_rm",
+            "b:zf_rmdir",
+            "b:zf_sync",
+        ]),
+    },
+    ModDesc {
         name: "zsh/langinfo",
         features: Some(&["p:langinfo"]),
     },
     ModDesc {
         name: "zsh/mathfunc",
         features: Some(MATHFUNC_FEATURES),
+    },
+    ModDesc {
+        name: "zsh/net/socket",
+        features: Some(&["b:zsocket"]),
     },
     // Colour approximation: refresh maps colours itself once it is loaded.
     ModDesc {
@@ -461,12 +488,30 @@ fn modname_ok(name: &str) -> bool {
         .all(|c| c.is_alphanumeric() || c == '_' || c == '/')
 }
 
+// Where `feature` sits in DESCS: each module that has it, and its place
+// among that module's features. Asked for every command that runs.
+fn feature_slots(feature: &str) -> &'static [(usize, usize)] {
+    static SLOTS: std::sync::OnceLock<crate::fxhash::HashMap<&'static str, Vec<(usize, usize)>>> =
+        std::sync::OnceLock::new();
+    SLOTS
+        .get_or_init(|| {
+            let mut slots: crate::fxhash::HashMap<&'static str, Vec<(usize, usize)>> =
+                Default::default();
+            for (i, d) in DESCS.iter().enumerate() {
+                for (j, f) in d.features.unwrap_or(&[]).iter().enumerate() {
+                    slots.entry(*f).or_default().push((i, j));
+                }
+            }
+            slots
+        })
+        .get(feature)
+        .map_or(&[], |v| v.as_slice())
+}
+
 /// True if `feature` (e.g. `b:strftime`) belongs to one of the modules
 /// meowsh provides.
 pub fn is_module_feature(feature: &str) -> bool {
-    DESCS
-        .iter()
-        .any(|d| d.features.is_some_and(|f| f.contains(&feature)))
+    !feature_slots(feature).is_empty()
 }
 
 /// True if `feature` (e.g. `b:strftime`, `p:EPOCHSECONDS`) is provided
@@ -478,13 +523,12 @@ pub fn feature_enabled(feature: &str) -> bool {
 /// Whether `feature` can be used: enabled, or in a module that zmodload
 /// has not been told about (meowsh builds every module in).
 pub fn feature_available(feature: &str) -> bool {
-    with_state(|st| {
-        st.feature_on(feature)
-            || DESCS
-                .iter()
-                .find(|d| d.features.is_some_and(|f| f.contains(&feature)))
-                .is_none_or(|d| !st.managed.contains(d.name))
-    })
+    let slots = feature_slots(feature);
+    slots.is_empty()
+        || with_state(|st| {
+            slots.iter().any(|&(i, j)| st.enables[i][j])
+                || !st.managed.contains(DESCS[slots[0].0].name)
+        })
 }
 
 /// Autoloads `feature` (`b:name`, `p:name`, `f:name`, `c:name` or
@@ -751,11 +795,9 @@ impl State {
     }
 
     fn feature_on(&self, feature: &str) -> bool {
-        DESCS.iter().enumerate().any(|(i, d)| {
-            d.features
-                .and_then(|f| f.iter().position(|x| *x == feature))
-                .is_some_and(|j| self.enables[i][j])
-        })
+        feature_slots(feature)
+            .iter()
+            .any(|&(i, j)| self.enables[i][j])
     }
 
     fn builtin_defined(&self, name: &str) -> bool {
