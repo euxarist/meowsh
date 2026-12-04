@@ -3143,6 +3143,7 @@ mod tests {
     fn test_expand_prompt_color_named() {
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         shell_init();
+        var_set("TERM", "xterm-256color", false);
         let s = expand_prompt("%F{red}x%f");
         assert!(s.contains("\x1b[31m"), "missing red SGR in {:?}", s);
         assert!(s.contains('x'));
@@ -3157,6 +3158,7 @@ mod tests {
     fn test_expand_prompt_color_numeric() {
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         shell_init();
+        var_set("TERM", "xterm-256color", false);
         let s = expand_prompt("%F{208}orange%f");
         assert!(s.contains("\x1b[38;5;208m"));
     }
@@ -3165,6 +3167,7 @@ mod tests {
     fn test_expand_prompt_bold_underline() {
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         shell_init();
+        var_set("TERM", "xterm-256color", false);
         let s = expand_prompt("%B%Utext%u%b");
         assert!(s.contains("\x1b[1m"));
         assert!(s.contains("\x1b[4m"));

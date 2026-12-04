@@ -1590,7 +1590,8 @@ fn prompt_dates_have_zsh_fraction_escapes() {
 
 #[test]
 fn unknown_prompt_colours_reset_to_the_default() {
-    let (_, out, _) = sh("print -r -- ${(V)${(%):-'%F{foo}'}} ${(V)${(%):-'%K{reset}'}}");
+    let (_, out, _) =
+        sh("TERM=xterm; print -r -- ${(V)${(%):-'%F{foo}'}} ${(V)${(%):-'%K{reset}'}}");
     assert_eq!(out, "^[[39m ^[[49m\n");
 }
 
