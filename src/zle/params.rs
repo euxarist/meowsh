@@ -10,10 +10,14 @@
 use super::*;
 use crate::params::{Param, Value, INTEGER, READONLY, UNSET};
 use crate::types::Shell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// How many widget scopes hold the special parameters.
 static DEPTH: AtomicUsize = AtomicUsize::new(0);
+
+/// Set when BUFFER, LBUFFER, RBUFFER or CURSOR was assigned; zsh's setters
+/// for those call fixsuffix(), which [`pull`] does in their place.
+static LINE_ASSIGNED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -344,6 +348,9 @@ pub fn pull(z: &mut Zle) {
         })
     };
     let pushed = PUSHED.with(|x| x.borrow().clone());
+    if LINE_ASSIGNED.swap(false, Ordering::SeqCst) {
+        z.fixsuffix();
+    }
     if let Some(h) = int(&hist) {
         if h != pushed.histno {
             widgets::hist::zle_goto_hist(z, h.max(0) as usize);
@@ -534,6 +541,7 @@ pub fn reconcile(sh: &mut Shell, name: &str) {
         }
         _ => return,
     };
+    LINE_ASSIGNED.store(true, Ordering::SeqCst);
     set(sh, "BUFFER", line.iter().collect());
     set(sh, "CURSOR", cs.to_string());
     set(sh, "LBUFFER", line[..cs].iter().collect());

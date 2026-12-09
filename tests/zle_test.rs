@@ -108,6 +108,26 @@ fn widgets_see_and_set_the_buffer() {
     assert!(out.contains("[B=AB cd C=3]"), "output: {:?}", out);
 }
 
+// zsh-autosuggestions accepts a suggestion by appending it to BUFFER and
+// then running forward-char; the assignment must cancel the removable
+// "/" left by completing a directory, or forward-char deletes it.
+#[test]
+fn assigning_buffer_keeps_a_completed_directory_slash() {
+    let rc = format!(
+        "{}dir() {{ compadd -q -S / Projects }}\n\
+         zle -C dir complete-word dir\nbindkey '^I' dir\n\
+         acc() {{ BUFFER=\"${{BUFFER}}Cairn\"; zle .forward-char }}\n\
+         zle -N acc\nbindkey '^O' acc\n",
+        REPORT
+    );
+    let out = on_terminal(&rc, "cd Proj\t\x0f\x18");
+    assert!(
+        out.contains("[B=cd Projects/Cairn C=13]"),
+        "output: {:?}",
+        out
+    );
+}
+
 #[test]
 fn send_string_bindings_are_read_as_input() {
     let rc = format!("bindkey -s '^Y' 'foo'\n{}", REPORT);
