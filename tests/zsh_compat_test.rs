@@ -1044,6 +1044,20 @@ fn numeric_sort_glob_qualifier() {
 }
 
 #[test]
+fn unfunction_reports_unknown_names() {
+    let (_, out, err) = sh("unset -f nope; print $?; f() {}; unfunction f nope; \
+         print $? ${+functions[f]}; g() {}; unfunction -m 'n*'; print $?; \
+         unfunction -m '[g]'; print $? ${+functions[g]}; \
+         autoload -Uz compinit compaudit; unfunction compinit compaudit; print $?");
+    assert_eq!(out, "1\n1 0\n1\n0 0\n0\n");
+    assert_eq!(
+        err,
+        "meowsh:unset:1: no such hash table element: nope\n\
+         meowsh:unfunction:1: no such hash table element: nope\n"
+    );
+}
+
+#[test]
 fn rc_expand_param_drops_words_with_empty_arrays() {
     let (_, out, _) = sh("setopt rcexpandparam; a=(); f=( \"$a[@]\" x$a ); b=(1 2); \
          g=( \"x$b[@]y\" ); print ${#f} $g");
