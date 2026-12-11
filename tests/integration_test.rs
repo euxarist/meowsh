@@ -1277,6 +1277,32 @@ fn fc_counts_back_from_the_event_before_itself() {
 }
 
 #[test]
+fn history_word_designators_may_omit_the_colon() {
+    use std::io::Write;
+    let home = TempDir::new().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_meowsh"))
+        .args(["-fis"])
+        .env("HOME", home.path())
+        .env("PS1", "")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"print a b c\nprint !!2\nprint x !#1\nprint a b c\nprint !!-2\nprint !?b?3\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "a b c\nb\nx x\na b c\nprint a b\nb\n"
+    );
+}
+
+#[test]
 fn dollar_quote_meta_control_and_posix_strings() {
     let (_, stdout, _) = run_script(
         "c=$'\\M-\\\\'; print $(( [#16] #c )); c=$'\\C-a'; print $(( #c ))
