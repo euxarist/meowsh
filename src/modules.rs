@@ -454,6 +454,16 @@ fn flush(msgs: Vec<Msg>) {
     }
 }
 
+// The library a module needs but cannot open: these modules reach
+// PCRE2 and gdbm through dlopen(), which a static binary (musl) lacks.
+fn missing_library(name: &str) -> Option<&'static str> {
+    match name {
+        "zsh/pcre" if !crate::zpcre::is_available() => Some("PCRE2 library not available"),
+        "zsh/db/gdbm" if !crate::zgdbm::is_available() => Some("gdbm library not available"),
+        _ => None,
+    }
+}
+
 fn desc_idx(name: &str) -> Option<usize> {
     DESCS.iter().position(|d| d.name == name)
 }
@@ -1807,6 +1817,14 @@ impl State {
             return 1;
         }
         let (found, name) = self.find_module(name, true);
+        if let Some(lib) = missing_library(&name) {
+            // zsh fails to load a module whose shared library is missing,
+            // so `zmodload zsh/pcre 2>/dev/null || ...` can fall back.
+            if !silent {
+                self.zwarn(format!("failed to load module `{}': {}", name, lib));
+            }
+            return 1;
+        }
         let Some(key) = found else {
             if desc_idx(&name).is_none() {
                 self.load_failed(&name, silent);
