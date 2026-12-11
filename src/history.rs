@@ -164,7 +164,10 @@ pub fn expand(line: &str, history: &[String]) -> Result<String, String> {
                 i += 1;
                 true
             }
-            Some('$' | '^' | '*') => true,
+            // hist.c reads a word designator right after any event, so
+            // `!!2`, `!#1`, `!?str?3` and `!!-2` need no colon (a number
+            // after `!` or `!-` is already part of the event).
+            Some('$' | '^' | '*' | '-' | '0'..='9') => true,
             _ => false,
         };
         if designator {

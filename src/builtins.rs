@@ -186,6 +186,20 @@ pub fn builtin_names() -> impl Iterator<Item = &'static str> {
     SPECIAL.iter().chain(REGULAR.iter()).copied()
 }
 
+/// Builtins that stand in for zsh's autoloaded functions. `autoload`
+/// leaves them builtins, so `unfunction` accepts them as functions
+/// (compinit ends with `unfunction compinit compaudit`).
+const FUNCTION_STANDINS: &[&str] = &[
+    "add-zsh-hook",
+    "bashcompinit",
+    "colors",
+    "compaudit",
+    "compdef",
+    "compinit",
+    "is-at-least",
+    "zrecompile",
+];
+
 pub fn is_special_builtin(name: &str) -> bool {
     SPECIAL.contains(&name) && !builtin_disabled(name)
 }
@@ -411,7 +425,7 @@ pub fn run(name: &str, words: &[String]) -> i32 {
         // no zle, so widgets defined with `zle -N` never run.
         "emulate" => builtin_emulate(words),
         "unfunction" => {
-            builtin_unset(&[&["unset".to_string(), "-f".to_string()], &words[1..]].concat())
+            builtin_unset(&[&["unfunction".to_string(), "-f".to_string()], &words[1..]].concat())
         }
         "is-at-least" => builtin_is_at_least(words),
         "zparseopts" => builtin_zparseopts(words),
@@ -896,6 +910,20 @@ fn builtin_unset(words: &[String]) -> i32 {
         }
         return builtin_unset(&cmd);
     }
+    // -fm: patterns matched against function names; no match is status 1.
+    if opts.iter().any(|o| o.contains('m')) {
+        let pats = &words[1 + opts.len()..];
+        let names: Vec<String> = with_shell(|s| s.functions.keys().cloned().collect());
+        let hits: Vec<&String> = names
+            .iter()
+            .filter(|n| pats.iter().any(|p| crate::pattern::matches(p, n)))
+            .collect();
+        for n in &hits {
+            with_shell(|s| s.functions.remove(n.as_str()));
+            crate::trap::function_removed(n);
+        }
+        return i32::from(hits.is_empty());
+    }
     let mut functions = false;
     let mut no_deref = false;
     let mut status = 0;
@@ -918,7 +946,13 @@ fn builtin_unset(words: &[String]) -> i32 {
             _ => {}
         }
         if functions {
-            with_shell(|s| s.functions.remove(a.as_str()));
+            if with_shell(|s| s.functions.remove(a.as_str())).is_none()
+                && !FUNCTION_STANDINS.contains(&a.as_str())
+            {
+                builtin_err(&words[0], &format!("no such hash table element: {}", a));
+                status = 1;
+                continue;
+            }
             crate::trap::function_removed(a);
             continue;
         }

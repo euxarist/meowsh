@@ -29,6 +29,8 @@ pub struct Quals {
     range: Option<(i64, i64)>,
     // `(Yn)`: stop after n matches.
     limit: Option<usize>,
+    // `(n)`: sort numbers by value (NUMERIC_GLOB_SORT for this glob).
+    numsort: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -300,6 +302,11 @@ fn parse_quals_items(chars: &[(char, bool)]) -> Result<Quals, String> {
             }
             'D' => {
                 q.dots = true;
+                continue;
+            }
+            'n' => {
+                q.numsort = Some(!negate);
+                negate = false;
                 continue;
             }
             '^' => {
@@ -786,19 +793,20 @@ fn sort_matches(out: &mut Vec<String>, q: &Quals) {
                     std::cmp::Reverse(fs::metadata(p).map(|m| m.mtime()).unwrap_or(0))
                 }),
                 'L' => out.sort_by_key(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0)),
-                _ => out.sort_by(|a, b| crate::shell::collate(a, b)),
+                _ => sort_names(out, q.numsort),
             }
             if rev {
                 out.reverse();
             }
         }
-        None => sort_names(out),
+        None => sort_names(out, q.numsort),
     }
 }
 
-// The default order: by name, numbers by value with NUMERIC_GLOB_SORT.
-fn sort_names(out: &mut Vec<String>) {
-    if crate::options::is_set("numericglobsort") {
+// The default order: by name, numbers by value with NUMERIC_GLOB_SORT
+// or the `(n)` qualifier.
+fn sort_names(out: &mut Vec<String>, numsort: Option<bool>) {
+    if numsort.unwrap_or_else(|| crate::options::is_set("numericglobsort")) {
         out.sort_by(|a, b| crate::expand::numeric_order(a, b));
     } else {
         out.sort_by(|a, b| crate::shell::collate(a, b));
@@ -888,7 +896,7 @@ pub fn glob(pattern: &str, quals: Option<&Quals>) -> Vec<String> {
     };
     let Some(q) = quals else {
         append_slash(&mut out);
-        sort_names(&mut out);
+        sort_names(&mut out, None);
         return out;
     };
     if !q.clauses.is_empty() {
@@ -958,7 +966,9 @@ pub fn glob(pattern: &str, quals: Option<&Quals>) -> Vec<String> {
         // Sorting by name sorts the modified names, as zsh does.
         // (Names that become the same all stay.)
         if q.range.is_none() && q.sort.is_none_or(|(k, _)| k == 'n') {
-            if crate::options::is_set("numericglobsort") {
+            if q.numsort
+                .unwrap_or_else(|| crate::options::is_set("numericglobsort"))
+            {
                 out.sort_by(|a, b| crate::expand::numeric_order(a, b));
             } else {
                 out.sort_by(|a, b| crate::shell::collate(a, b));

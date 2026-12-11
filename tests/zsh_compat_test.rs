@@ -1022,6 +1022,42 @@ fn arithmetic_output_base_may_come_from_a_parameter() {
 }
 
 #[test]
+fn arithmetic_bare_pound_is_the_argument_count() {
+    let (_, out, err) = sh("set -- a b; print $((#)) $((# + 1)); f() { print $((#*2)) }; f x y z");
+    assert_eq!((out.as_str(), err.as_str()), ("2 3\n6\n", ""));
+}
+
+#[test]
+fn numeric_sort_glob_qualifier() {
+    let dir = TempDir::new().unwrap();
+    for f in ["a1", "a2", "a10"] {
+        std::fs::write(dir.path().join(f), "").unwrap();
+    }
+    let (_, out, err) = sh(&format!(
+        "cd {}; print *(n); print *(^n); setopt numericglobsort; print *(^n) *(On)",
+        dir.path().display()
+    ));
+    assert_eq!(
+        (out.as_str(), err.as_str()),
+        ("a1 a2 a10\na1 a10 a2\na1 a10 a2 a10 a2 a1\n", "")
+    );
+}
+
+#[test]
+fn unfunction_reports_unknown_names() {
+    let (_, out, err) = sh("unset -f nope; print $?; f() {}; unfunction f nope; \
+         print $? ${+functions[f]}; g() {}; unfunction -m 'n*'; print $?; \
+         unfunction -m '[g]'; print $? ${+functions[g]}; \
+         autoload -Uz compinit compaudit; unfunction compinit compaudit; print $?");
+    assert_eq!(out, "1\n1 0\n1\n0 0\n0\n");
+    assert_eq!(
+        err,
+        "meowsh:unset:1: no such hash table element: nope\n\
+         meowsh:unfunction:1: no such hash table element: nope\n"
+    );
+}
+
+#[test]
 fn rc_expand_param_drops_words_with_empty_arrays() {
     let (_, out, _) = sh("setopt rcexpandparam; a=(); f=( \"$a[@]\" x$a ); b=(1 2); \
          g=( \"x$b[@]y\" ); print ${#f} $g");
