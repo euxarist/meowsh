@@ -106,15 +106,12 @@ fn format_time(sec: i64, gmt: bool, fmt: &str) -> String {
     let Some(tm) = tm else {
         return sec.to_string();
     };
-    let Ok(cfmt) = CString::new(zstr_to_bytes(fmt)) else {
-        return sec.to_string();
-    };
-    let mut buf = [0u8; 256];
-    let n = crate::sys::strftime(&mut buf, &cfmt, &tm);
-    if n == 0 {
-        return String::new();
+    // zsh formats these with its own ztrftime(), which does %k, %l and
+    // friends itself, so they work where the C library lacks them (musl).
+    match crate::zdatetime::ztrftime(&zstr_to_bytes(fmt), &tm, 0, 256) {
+        Some(b) => bytes_to_zstr(&b),
+        None => String::new(),
     }
-    bytes_to_zstr(&buf[..n])
 }
 
 struct StatFmt<'a> {

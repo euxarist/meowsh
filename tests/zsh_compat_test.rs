@@ -2057,6 +2057,17 @@ fn zstat_type_name_flags_compat() {
 }
 
 #[test]
+fn zstat_formats_times_with_zsh_extensions_compat() {
+    // zstat formats with zsh's ztrftime(), not the C library alone, so
+    // %K %L %f work everywhere and %k works where libc lacks it (musl).
+    let (st, out, err) = sh("zmodload -F zsh/stat b:zstat; \
+         [[ $(zstat -g -F '%K:%L:%f' +mtime /) = <0-23>:<1-12>:<1-31> ]] && print ext; \
+         t=$(zstat -g -F '%k' +mtime /); [[ ${t# } = <0-23> ]] && print k");
+    assert_eq!(st, 0, "out={:?} err={:?}", out, err);
+    assert_eq!(out, "ext\nk\n");
+}
+
+#[test]
 fn zstat_raw_and_string_forms_compat() {
     let (st, out, err) = sh("zmodload -F zsh/stat b:zstat; \
          zstat -r +mode /; zstat -s +mode /; zstat -or +mode /; zstat -o +mode /; \
