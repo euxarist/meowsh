@@ -1022,6 +1022,12 @@ fn arithmetic_output_base_may_come_from_a_parameter() {
 }
 
 #[test]
+fn arithmetic_bare_pound_is_the_argument_count() {
+    let (_, out, err) = sh("set -- a b; print $((#)) $((# + 1)); f() { print $((#*2)) }; f x y z");
+    assert_eq!((out.as_str(), err.as_str()), ("2 3\n6\n", ""));
+}
+
+#[test]
 fn rc_expand_param_drops_words_with_empty_arrays() {
     let (_, out, _) = sh("setopt rcexpandparam; a=(); f=( \"$a[@]\" x$a ); b=(1 2); \
          g=( \"x$b[@]y\" ); print ${#f} $g");

@@ -313,6 +313,11 @@ fn tokenize(s: &str) -> Result<(Vec<T>, Vec<usize>), String> {
                 out.push(T::Num(Num::I(v)));
                 continue;
             }
+            // A `#` not followed by a name is `$#`, as math.c's poundgetfn.
+            let n = crate::shell::var_get("#").parse().unwrap_or(0);
+            out.push(T::Num(Num::I(n)));
+            i += 1;
+            continue;
         }
         if crate::lexer::is_name_start(ch)
             || (ch == '.'
