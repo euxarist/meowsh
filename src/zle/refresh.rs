@@ -36,7 +36,7 @@ pub fn write_tty(s: &str) {
     write_bytes(s.as_bytes());
 }
 
-fn write_bytes(b: &[u8]) {
+pub fn write_bytes(b: &[u8]) {
     TTYBUF.with(|t| t.borrow_mut().extend_from_slice(b));
 }
 

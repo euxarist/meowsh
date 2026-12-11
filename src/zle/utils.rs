@@ -517,10 +517,13 @@ pub fn nicechar(c: char) -> String {
 }
 
 pub fn handlefeep(z: &mut Zle, _args: &[String]) -> i32 {
-    if !crate::options::is_set("beep") {
-        return 0;
-    }
     let _ = z;
-    refresh::write_tty("\x07");
+    // zbeep() in utils.c: $ZBEEP, when set, replaces the bell even
+    // with NO_BEEP.
+    if let Some(vb) = crate::shell::var_get_opt("ZBEEP") {
+        refresh::write_bytes(&crate::zle::keymap::getkeystring(&vb));
+    } else if crate::options::is_set("beep") {
+        refresh::write_tty("\x07");
+    }
     0
 }

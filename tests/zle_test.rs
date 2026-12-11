@@ -129,6 +129,17 @@ fn assigning_buffer_keeps_a_completed_directory_slash() {
 }
 
 #[test]
+fn zbeep_replaces_the_bell() {
+    let rc = format!(
+        "ZBEEP='<BEEP>'\nsetopt nobeep\nbindkey '^G' beep\n{}",
+        REPORT
+    );
+    let out = on_terminal(&rc, "x\x07\x18");
+    assert!(out.contains("<BEEP>"), "output: {:?}", out);
+    assert!(out.contains("[B=x C=1]"), "output: {:?}", out);
+}
+
+#[test]
 fn send_string_bindings_are_read_as_input() {
     let rc = format!("bindkey -s '^Y' 'foo'\n{}", REPORT);
     let out = on_terminal(&rc, "\x19\x18");
