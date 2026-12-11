@@ -1,0 +1,246 @@
+.TH MEOWSH 1 "December 2026" "meowsh 0.1.0" "User Commands"
+.SH NAME
+meowsh \- a zsh-compatible command interpreter
+.SH SYNOPSIS
+.B meowsh
+.RB [ \-\-emulate
+.IR mode ]
+.RI [ options ]
+.RI [ script
+.RI [ argument " ...]]"
+.br
+.B meowsh
+.RI [ options ]
+.B \-c
+.I command
+.RI [ name
+.RI [ argument " ...]]"
+.br
+.B meowsh
+.RI [ options ]
+.B \-s
+.RI [ argument " ...]"
+.SH DESCRIPTION
+.B meowsh
+is a command interpreter that runs zsh scripts and reads an existing zsh
+configuration, including oh-my-zsh, its plugins and themes, and the hooks
+that tools such as starship and direnv generate.
+Its language is zsh's: unquoted parameters are not word-split, a glob
+that matches nothing is an error, and zsh's parameter flags, glob
+qualifiers, modules and line editor are available.
+See
+.BR zsh (1)
+and the pages it lists for the language itself.
+.PP
+With a
+.I script
+argument, meowsh runs the script with the remaining arguments as
+positional parameters.
+With
+.BR \-c ,
+it runs
+.IR command ;
+the next argument, if any, becomes
+.B $0
+and the rest the positional parameters.
+Otherwise it reads commands from standard input, and is interactive when
+standard input and standard error are both terminals.
+.SH OPTIONS
+.TP
+.BI \-\-emulate " mode"
+Start in the emulation
+.I mode
+.RB ( zsh ,
+.BR sh ,
+.BR ksh ,
+or
+.BR bash ).
+It must be the first argument.
+.TP
+.B \-c
+Take the first argument as a command string to run.
+.TP
+.B \-i
+Force an interactive shell.
+.TP
+.BR \-l ", " \-\-login
+Act as a login shell.
+A shell started with a leading
+.B \-
+in
+.B argv[0]
+is also a login shell.
+.TP
+.B \-s
+Read commands from standard input, even when arguments are given.
+.TP
+.BI \-o " name"
+Set the named option.
+.BI +o " name"
+unsets it.
+.TP
+.BI \-\- name
+Set the named option, as
+.BI \-o " name"
+does.
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.B \-\-help
+Print a usage line and exit.
+.TP
+.B \-\-
+End the options.
+.PP
+Any other letter is one of zsh's single-letter options, for example
+.B \-e
+(errexit),
+.B \-x
+(xtrace),
+.B \-f
+(no_rcs: read no startup files),
+and
+.B +Z
+(read lines without the line editor).
+A
+.B +
+in place of
+.B \-
+turns the option off.
+In sh or ksh emulation the letters are sh's instead.
+All of zsh's named options are recognized by
+.BR setopt ,
+.B set \-o
+and
+.BR $options ;
+options meowsh does not implement are recorded but have no effect.
+.SH EMULATION
+As zsh does, meowsh chooses its emulation from the name it is started
+as.
+A name beginning with
+.B s
+or
+.B b
+.RB ( sh ,
+.BR bash )
+selects sh emulation, one beginning with
+.B k
+selects ksh emulation, and anything else, including
+.BR meowsh ,
+selects zsh.
+A leading
+.B r
+is ignored.
+.B \-\-emulate
+overrides the name, and the
+.B emulate
+builtin switches emulation inside a script.
+.SH STARTUP FILES
+Startup files are read in zsh's order from
+.B $ZDOTDIR
+or, when it is unset or empty,
+.BR $HOME :
+.TP
+.B .zshenv
+always, unless
+.B \-f
+is given;
+.TP
+.B .zprofile
+for login shells;
+.TP
+.B .zshrc
+for interactive shells;
+.TP
+.B .zlogin
+for interactive login shells.
+.PP
+Setting
+.B NO_RCS
+in
+.B .zshenv
+skips the rest.
+.B .zshenv
+may set
+.B ZDOTDIR
+for the files after it.
+meowsh does not read the system-wide files under
+.BR /etc .
+.SH HISTORY
+Interactive history is kept in
+.BR ~/.meowsh_history ,
+in zsh's extended history format: each line is
+.BI ": " start : elapsed ; command\fR,\fP
+with the time the command started and how many seconds it ran.
+.B $HISTFILE
+is not used for it, so zsh's own history file is never written by
+accident.
+Only
+.B fc \-W
+or
+.B fc \-A
+without a file name writes
+.BR $HISTFILE .
+With
+.B \-f
+no history file is read or written.
+.SH ENVIRONMENT
+.TP
+.B ZDOTDIR
+Directory holding the startup files.
+.TP
+.B HOME
+Used for the startup files when
+.B ZDOTDIR
+is not set, and for the history file.
+.TP
+.B FPATH
+When not inherited, the default
+.B $fpath
+includes the system's zsh function directories, so autoloadable zsh
+functions such as
+.B compinit
+work.
+.PP
+meowsh sets
+.B ZSH_VERSION
+to
+.B 5.9\-meowsh
+and
+.B MEOWSH_VERSION
+to its own version.
+.SH FILES
+.TP
+.B ~/.meowsh_history
+Interactive history.
+.TP
+.B ~/.meowsh_history.rustyline
+History from an older meowsh, kept after it is converted.
+.TP
+.BR $ZDOTDIR/.zshenv ", " .zprofile ", " .zshrc ", " .zlogin
+Startup files, as described above.
+.SH EXIT STATUS
+The exit status of the last command run, or the value given to
+.BR exit .
+An invalid option or a missing argument to
+.B \-c
+exits with status 2.
+.SH EXAMPLES
+.nf
+meowsh                     # interactive shell
+meowsh script.sh a b       # run a script with arguments
+meowsh \-c 'echo $1' x y    # $0 is x, $1 is y
+meowsh \-s a b < script.sh  # read commands from standard input
+meowsh \-\-emulate sh x.sh   # run a POSIX sh script
+.fi
+.SH SEE ALSO
+.BR zsh (1),
+.BR zshall (1),
+.BR zshoptions (1),
+.BR zshzle (1),
+.BR sh (1)
+.SH BUGS
+Report bugs at
+.UR https://github.com/euxarist/meowsh/issues
+.UE .

@@ -13,7 +13,8 @@ A POSIX-compliant shell implementation.
 
 ## Installing
 
-Prebuilt binaries for Linux (`x86_64`, `aarch64`) and macOS (`aarch64`, `x86_64`) are published on the [GitHub Releases](https://github.com/euxarist/meowsh/releases) page as `meowsh-<tag>-<target>.tar.gz` archives with `SHA256SUMS.txt`.
+Prebuilt binaries for Linux (`x86_64`, `aarch64`) and macOS (`aarch64`, `x86_64`) are published on the [GitHub Releases](https://github.com/euxarist/meowsh/releases) page as `meowsh-<tag>-<target>.tar.gz` archives with `SHA256SUMS.txt`. Each
+archive includes the `meowsh.1` man page.
 
 ## Building
 
@@ -200,7 +201,7 @@ Install it, then point your terminal at it before changing your login
 shell, so a broken build cannot lock you out:
 
 ```bash
-sudo make install                     # installs /usr/local/bin/meowsh
+sudo make install                     # installs /usr/local/bin/meowsh and its man page
 # Terminal only, for example foot: shell=/usr/local/bin/meowsh in foot.ini
 # Login shell:
 echo /usr/local/bin/meowsh | sudo tee -a /etc/shells

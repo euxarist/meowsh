@@ -64,7 +64,7 @@ jobs:
           mkdir -p "${STAGE}"
           cp "target/${TARGET}/release/meowsh" "${STAGE}/meowsh"
           chmod +x "${STAGE}/meowsh"
-          cp README.md LICENSE "${STAGE}/"
+          cp README.md LICENSE meowsh.1 "${STAGE}/"
           mkdir -p dist
           tar -czf "dist/${STAGE}.tar.gz" "${STAGE}"
 
