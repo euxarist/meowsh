@@ -726,17 +726,6 @@ fn builtin_return(words: &[String]) -> i32 {
     code
 }
 
-fn is_zsh_completion_script(content: &str) -> bool {
-    content
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .map(|line| {
-            let trimmed = line.trim_start();
-            trimmed.starts_with("#compdef") || trimmed.starts_with("#autoload")
-        })
-        .unwrap_or(false)
-}
-
 fn find_sourced(file: &str) -> Option<String> {
     if file.contains('/') {
         return Some(file.to_string());
@@ -771,11 +760,7 @@ pub fn source_file(path: &str, args: Option<&[String]>) -> i32 {
                 return 1;
             }
         };
-        let text = crate::shell::bytes_to_zstr(&bytes);
-        if is_zsh_completion_script(&text) {
-            return 0;
-        }
-        Some(text)
+        Some(crate::shell::bytes_to_zstr(&bytes))
     };
     let saved = args.map(|a| with_shell(|s| std::mem::replace(&mut s.pos_params, a.to_vec())));
     // zsh: $0 is the sourced file while it runs.

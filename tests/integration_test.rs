@@ -640,14 +640,11 @@ fn test_zshrc_sources_oh_my_zsh_bootstrap() {
 }
 
 #[test]
-fn test_zshrc_skips_zsh_completion_scripts() {
+fn test_zshrc_sources_zsh_completion_scripts() {
+    // zsh runs a sourced file even when it starts with #compdef.
     let temp_dir = TempDir::new().unwrap();
     let completion_path = temp_dir.path().join("_tool");
-    fs::write(
-        &completion_path,
-        "#compdef tool\necho should_not_source_completion\n",
-    )
-    .unwrap();
+    fs::write(&completion_path, "#compdef tool\necho sourced_completion\n").unwrap();
     fs::write(
         temp_dir.path().join(".zshrc"),
         format!(
@@ -676,7 +673,7 @@ fn test_zshrc_skips_zsh_completion_scripts() {
 
     assert!(stdout.contains("startup_continued"));
     assert!(stdout.contains("command_ran"));
-    assert!(!stdout.contains("should_not_source_completion"));
+    assert!(stdout.contains("sourced_completion"));
     assert!(!stderr.contains("command not found"));
 }
 
