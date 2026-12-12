@@ -3893,7 +3893,7 @@ fn apply_flags(val: Val, f: &PFlags, quoted: bool) -> ExpResult<Val> {
                     keys.iter()
                         .flat_map(|k| [k.clone(), assoc_get(&name, k).unwrap_or_default()])
                         .collect(),
-                    false,
+                    true,
                 ),
                 Some(keys) => Val::List(keys, true),
                 None => lookup(&name),
@@ -3903,7 +3903,17 @@ fn apply_flags(val: Val, f: &PFlags, quoted: bool) -> ExpResult<Val> {
         };
     }
     let splitting = f.split.is_some() || (f.ifs_split && !ifs_done);
-    let mut list = is_list(&val) || list_in;
+    // In double quotes without (@), an array that joins into one word
+    // joins before the other flags apply: "${(q)a}" quotes the joined
+    // text, "${(o)a}" sorts one word.
+    let mut joined = false;
+    if quoted && !f.at && f.join.is_none() {
+        if let Val::List(items, true) = &val {
+            val = Val::Str(items.join(&ifs_first()));
+            joined = true;
+        }
+    }
+    let mut list = is_list(&val) || (list_in && !joined);
     // Rule 10: (j), or splitting, first joins the words; (@) keeps them
     // apart for splitting.
     if (f.join.is_some() || (splitting && !f.at)) && is_list(&val) {
@@ -4680,6 +4690,8 @@ fn braced_inner(body: &[char], mode: Mode) -> ExpResult<Val> {
                 || (matches!(sub.as_deref(), Some("@" | "*")) && assoc_keys(&name).is_some()))
         {
             // `${(k)h}`, and `${(k)h[@]}` on an association.
+            // Only [@] keeps the words apart in double quotes.
+            let star = sub.as_deref() != Some("@");
             match assoc_keys(&name) {
                 Some(_) if sub.is_none() && ksh_arrays() => {
                     ksh_first(&name, param_value(&name, None)?)
@@ -4688,9 +4700,9 @@ fn braced_inner(body: &[char], mode: Mode) -> ExpResult<Val> {
                     keys.iter()
                         .flat_map(|k| [k.clone(), assoc_get(&name, k).unwrap_or_default()])
                         .collect(),
-                    false,
+                    star,
                 ),
-                Some(keys) => Val::List(keys, true),
+                Some(keys) => Val::List(keys, star),
                 None => ksh_first(&name, param_value(&name, None)?),
             }
         } else if (flags.keys || flags.values)
