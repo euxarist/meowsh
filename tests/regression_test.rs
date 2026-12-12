@@ -1128,3 +1128,15 @@ fn script_command_longer_than_a_block_and_stdin_by_lines() {
     );
     assert_eq!(out.stdout, "before\ngot: this line is data\n");
 }
+
+// With LC_ALL=C a string is bytes: oh-my-zsh's URL encoder walks a path
+// this way to report the directory to the terminal.
+#[test]
+fn c_locale_length_and_subscripts_count_bytes() {
+    let o = zsh(
+        "s='a⭐️'; f() { local i b LC_ALL=C; export LC_ALL; print ${#s}; \
+         for ((i = 2; i <= ${#s}; i++)); do b=$s[i]; print -n $(( [##16] #b )) ''; done; \
+         print; print $s[2,4] }; f; print ${#s} $s[2]; setopt nomultibyte; print ${#s}",
+    );
+    assert_eq!(o.stdout, "7\nE2 AD 90 EF B8 8F \n⭐\n3 ⭐\n7\n");
+}

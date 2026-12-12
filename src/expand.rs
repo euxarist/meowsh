@@ -1610,7 +1610,7 @@ fn apply_subscript(val: Val, sub: &str) -> ExpResult<Val> {
         },
         Val::List(..) | Val::Rc(_) => Val::Unset,
         Val::Str(s) => {
-            let chars: Vec<char> = s.chars().collect();
+            let chars = crate::shell::locale_chars(&s);
             match b {
                 Some(b) => Val::Str(chars[range_of(a, b, chars.len())].iter().collect()),
                 // Index 0: bash's `${scalar[0]}` is the value; zsh's is
@@ -4963,7 +4963,7 @@ fn braced_inner(body: &[char], mode: Mode) -> ExpResult<Val> {
         } else {
             match &v {
                 Val::Unset => 0,
-                Val::Str(s) => s.chars().count(),
+                Val::Str(s) => crate::shell::locale_chars(s).len(),
                 other => val_items(other).len(),
             }
         };
