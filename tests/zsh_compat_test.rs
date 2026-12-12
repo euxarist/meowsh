@@ -1029,6 +1029,30 @@ fn rc_expand_param_drops_words_with_empty_arrays() {
 }
 
 #[test]
+fn flagged_arrays_join_in_double_quotes() {
+    // zsh joins the array into one word before (U), (q), (l) or (o)
+    // apply; (k) and (kv) join too. _apt builds a function body with
+    // "canonicalize=(${(kv)canonicalize})" under RC_EXPAND_PARAM.
+    let (_, out, _) = sh("a=(b a b); typeset -A h; h=(k v); \
+         for w in \"${(U)a}\" \"${(q)a}\" \"${(l:4:)a}\" \"${(o)a}\" \"${(kv)h}\" \"${(k)h}\"; \
+         do print -rn -- \"[$w]\"; done; print; print -rl -- \"${(U)a[@]}\" \"${(kv)h[@]}\"; \
+         setopt rcexpandparam; s=\"<${(kv)h}>\"; print -r -- $s");
+    assert_eq!(
+        out,
+        "[B A B][b\\ a\\ b][ a b][b a b][k v][k]\nB\nA\nB\nk\nv\n<k v>\n"
+    );
+}
+
+#[test]
+fn functions_shadow_special_builtins() {
+    // zsh finds a function before any builtin, eval and exec included;
+    // `builtin` still reaches the builtin.
+    let (_, out, _) = sh("eval() { print fn-eval $1 }; exec() { print fn-exec }; \
+         set() { print fn-set }; eval x; exec; set; builtin eval print real");
+    assert_eq!(out, "fn-eval x\nfn-exec\nfn-set\nreal\n");
+}
+
+#[test]
 fn process_substitution_is_literal_inside_braces() {
     let (_, out, err) = sh("setopt extendedglob; s='<LC><DI><RC>'; \
          print ${(N)s#*(#b)<LC><(??)><RC>} $match[1]; cat <(print ok)");
