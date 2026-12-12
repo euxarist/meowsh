@@ -1044,6 +1044,15 @@ fn flagged_arrays_join_in_double_quotes() {
 }
 
 #[test]
+fn functions_shadow_special_builtins() {
+    // zsh finds a function before any builtin, eval and exec included;
+    // `builtin` still reaches the builtin.
+    let (_, out, _) = sh("eval() { print fn-eval $1 }; exec() { print fn-exec }; \
+         set() { print fn-set }; eval x; exec; set; builtin eval print real");
+    assert_eq!(out, "fn-eval x\nfn-exec\nfn-set\nreal\n");
+}
+
+#[test]
 fn process_substitution_is_literal_inside_braces() {
     let (_, out, err) = sh("setopt extendedglob; s='<LC><DI><RC>'; \
          print ${(N)s#*(#b)<LC><(??)><RC>} $match[1]; cat <(print ok)");

@@ -2395,14 +2395,23 @@ fn run_command(
         skip_functions = true;
     }
     let name = words[0].clone();
+    // zsh looks up functions before any builtin, special ones and exec
+    // included: `eval() { ... }` replaces eval.
+    let func = if skip_functions {
+        None
+    } else {
+        with_shell(|s| s.functions.get(&name).map(|f| (f.body.clone(), f.line)))
+            .filter(|_| !crate::builtins::is_disabled('f', &name))
+    };
 
-    if name == "exec" && !external_only {
+    if name == "exec" && !external_only && func.is_none() {
         return exec_builtin(&words[1..], assigns, redirs);
     }
 
     // Assignments before a special builtin outlast it only with
     // POSIX_BUILTINS; otherwise they are temporary, as for any builtin.
     if crate::builtins::is_special_builtin(&name)
+        && func.is_none()
         && !via_command
         && (assigns.is_empty() || crate::options::is_set("posixbuiltins"))
     {
@@ -2430,12 +2439,6 @@ fn run_command(
         return st;
     }
 
-    let func = if skip_functions {
-        None
-    } else {
-        with_shell(|s| s.functions.get(&name).map(|f| (f.body.clone(), f.line)))
-            .filter(|_| !crate::builtins::is_disabled('f', &name))
-    };
     if let Some((body, line)) = func {
         let tmp = match TempVars::set(assigns) {
             Ok(t) => t,
