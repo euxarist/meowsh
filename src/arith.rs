@@ -305,11 +305,13 @@ fn tokenize(s: &str) -> Result<(Vec<T>, Vec<usize>), String> {
                     i += 1;
                 }
                 let name: String = c[start..i].iter().collect();
-                let v = crate::shell::var_get(&name).chars().next().map_or(0, |x| {
-                    crate::shell::decode_raw_byte(x)
-                        .map(i64::from)
-                        .unwrap_or(x as i64)
-                });
+                let v = crate::shell::locale_chars(&crate::shell::var_get(&name))
+                    .first()
+                    .map_or(0, |&x| {
+                        crate::shell::decode_raw_byte(x)
+                            .map(i64::from)
+                            .unwrap_or(x as i64)
+                    });
                 out.push(T::Num(Num::I(v)));
                 continue;
             }

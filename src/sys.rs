@@ -772,10 +772,19 @@ pub fn strcoll(a: &CStr, b: &CStr) -> i32 {
     unsafe { libc::strcoll(a.as_ptr(), b.as_ptr()) }
 }
 
-// The libc crate does not declare tzset().
+// The libc crate does not declare tzset() or wcwidth().
 extern "C" {
     #[link_name = "tzset"]
     fn c_tzset();
+    #[link_name = "wcwidth"]
+    fn c_wcwidth(c: libc::wchar_t) -> libc::c_int;
+}
+
+/// The columns the locale gives `c`: -1 when it has no width for it,
+/// as for any non-ASCII character in a single-byte locale.
+pub fn wcwidth(c: char) -> i32 {
+    // SAFETY: wcwidth() only reads the locale's tables.
+    unsafe { c_wcwidth(c as libc::wchar_t) }
 }
 
 pub fn tzset() {

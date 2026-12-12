@@ -3049,6 +3049,17 @@ pub fn normalize_zstr(s: &str) -> String {
     }
 }
 
+/// The characters of `s` as length and subscripts count them: bytes in a
+/// single-byte locale or with NO_MULTIBYTE, so `LC_ALL=C` code (such as
+/// a URL encoder) walks a string byte by byte, as in zsh.
+pub fn locale_chars(s: &str) -> Vec<char> {
+    if s.is_ascii() || !is_c_locale() {
+        s.chars().collect()
+    } else {
+        zstr_to_bytes(s).into_iter().map(raw_byte_char).collect()
+    }
+}
+
 /// Renders a single byte using zsh's `nicechar` (`\M-`, `^X`, `^?`).
 pub fn nice_byte_char(mut b: u8) -> String {
     let mut out = String::new();
