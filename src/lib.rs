@@ -107,10 +107,13 @@ pub fn strip_ansi(s: &str) -> String {
 }
 
 /// Terminal columns taken by `s` (no escape sequences): two for wide
-/// East Asian characters and emoji, none for combining marks.
+/// East Asian characters and emoji, none for combining marks. The
+/// locale's wcwidth() decides, as in zsh; the table below is for a
+/// locale that has no width for the character.
 pub fn display_width(s: &str) -> usize {
     s.chars()
-        .map(|c| match c as u32 {
+        .map(|ch| match ch as u32 {
+            c if c > 0x7F && sys::wcwidth(ch) >= 0 => sys::wcwidth(ch) as usize,
             0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F => 0,
             c if c < 0x20 || c == 0x7F => 0,
             0x1100..=0x115F

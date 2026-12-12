@@ -334,3 +334,28 @@ fn widgets_run_outside_the_toplevel_context() {
     let out = on_terminal(rc, "\x18");
     assert!(out.contains("[B=shfunc P=shfunc]"), "output: {:?}", out);
 }
+
+#[test]
+fn wide_emoji_takes_two_columns() {
+    // U+2B50 is two columns wide; counting it as one left the cursor a
+    // column too far right after an autosuggestion ending in it.
+    let rc = r#"
+show() {
+    POSTDISPLAY="⭐x"
+    zle -R
+    POSTDISPLAY=
+    print -r "[B=$BUFFER]"
+    BUFFER=
+    zle accept-line
+}
+zle -N show
+bindkey '^A' show
+"#;
+    let out = on_terminal_env(rc, "ec\x01", &[("LANG", std::path::Path::new("C.UTF-8"))]);
+    let after = &out[out
+        .find("⭐x")
+        .unwrap_or_else(|| panic!("output: {:?}", out))
+        + "⭐x".len()..];
+    let back = after.chars().take_while(|&c| c == '\x08').count();
+    assert_eq!(back, 3, "output: {:?}", out);
+}
