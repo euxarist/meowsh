@@ -594,15 +594,56 @@ fn open_redir(r: &Redir) -> Result<Target, Option<String>> {
             }
         }
         RedirOp::Read => file(libc::O_RDONLY),
-        RedirOp::Write if opt_set(OPT_NOCLOBBER) => match std::fs::metadata(&target) {
-            // CLOBBER_EMPTY: an empty file may still be overwritten.
-            Ok(m) if m.is_file() && m.len() == 0 && crate::options::is_set("clobberempty") => {
-                file(libc::O_WRONLY | libc::O_TRUNC)
+        RedirOp::Write if opt_set(OPT_NOCLOBBER) => {
+            // Decide on the opened fd, not on a metadata() check of the
+            // path: the old code checked the path and then opened it,
+            // so a swap in between (or a fill, for CLOBBER_EMPTY) made
+            // the shell truncate whatever the path named by open time,
+            // exactly what noclobber exists to prevent.
+            match open_file(&target, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL) {
+                // The file did not exist; the exclusive create is the
+                // decision and the fd is the file.
+                Ok(fd) => Ok(Target::Opened(fd)),
+                Err(e) => {
+                    if last_errno() != libc::EEXIST {
+                        Err(Some(e))
+                    } else {
+                        // It exists. Open without creating or
+                        // truncating, then judge the opened file.
+                        let fd = open_file(&target, libc::O_WRONLY).map_err(Some)?;
+                        use std::os::fd::FromRawFd;
+                        let f =
+                            std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+                        match f.metadata() {
+                            Ok(m) if m.is_file() && m.len() > 0 => {
+                                crate::sys::close(fd);
+                                Err(Some(format!("file exists: {}", target)))
+                            }
+                            // CLOBBER_EMPTY: an empty regular file may
+                            // still be overwritten; truncate the fd
+                            // that was just checked.
+                            Ok(m) if m.is_file() && crate::options::is_set("clobberempty") => {
+                                if f.set_len(0).is_err() {
+                                    crate::sys::close(fd);
+                                    Err(Some(file_error(&target, last_errno())))
+                                } else {
+                                    Ok(Target::Opened(fd))
+                                }
+                            }
+                            Ok(m) if m.is_file() => {
+                                crate::sys::close(fd);
+                                Err(Some(format!("file exists: {}", target)))
+                            }
+                            Ok(_) => Ok(Target::Opened(fd)),
+                            Err(_) => {
+                                crate::sys::close(fd);
+                                Err(Some(file_error(&target, last_errno())))
+                            }
+                        }
+                    }
+                }
             }
-            Ok(m) if m.is_file() => Err(Some(format!("file exists: {}", target))),
-            Ok(_) => file(libc::O_WRONLY),
-            Err(_) => file(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL),
-        },
+        }
         RedirOp::Write | RedirOp::Clobber => file(libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC),
         // NO_CLOBBER: `>>` needs the file to exist (unless APPEND_CREATE).
         RedirOp::Append if opt_set(OPT_NOCLOBBER) && !crate::options::is_set("appendcreate") => {

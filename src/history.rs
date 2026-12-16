@@ -301,17 +301,8 @@ pub fn write_zsh_file(path: &str, entries: &[String], append: bool) -> std::io::
     write_zsh_file_timed(path, &timed, append)
 }
 
-/// Like `write_zsh_file`, but an entry with a known start time is
-/// written in zsh's extended format (`: start:0;command`), so the time
-/// survives the round trip. The elapsed time is not kept in memory, so
-/// it is written as 0; the live history file's own lines, appended as
-/// commands run, carry the real one.
-pub fn write_zsh_file_timed(
-    path: &str,
-    entries: &[TimedEntry],
-    append: bool,
-) -> std::io::Result<()> {
-    use std::io::Write;
+// The on-disk text for `entries`, in zsh's history format.
+fn zsh_file_text(entries: &[TimedEntry]) -> String {
     let mut text = String::new();
     for (when, e) in entries {
         match when {
@@ -324,6 +315,21 @@ pub fn write_zsh_file_timed(
             }
         }
     }
+    text
+}
+
+/// Like `write_zsh_file`, but an entry with a known start time is
+/// written in zsh's extended format (`: start:0;command`), so the time
+/// survives the round trip. The elapsed time is not kept in memory, so
+/// it is written as 0; the live history file's own lines, appended as
+/// commands run, carry the real one.
+pub fn write_zsh_file_timed(
+    path: &str,
+    entries: &[TimedEntry],
+    append: bool,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let text = zsh_file_text(entries);
     // A history file holds everything the user typed, including secrets
     // pasted at a prompt: create it owner-only, like open_locked does,
     // instead of leaving its permissions to the umask.
@@ -383,16 +389,30 @@ pub struct Appended {
 }
 
 // The history file, locked against other shells until it is dropped.
+// The file holds everything the user typed, including secrets pasted
+// at a prompt, so the open is fd-checked: a symlink at the path is
+// refused (O_NOFOLLOW) instead of writing history through it, the
+// opened file must be a regular file owned by the user, and a
+// pre-existing file with loose permissions is tightened to 0600 on
+// the fd (`.mode()` alone only applies at creation).
 fn open_locked(path: &str) -> std::io::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     let f = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
+    let md = f.metadata()?;
+    if !md.is_file() || md.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+    }
+    if md.permissions().mode() & 0o077 != 0 {
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     if crate::sys::flock(f.as_raw_fd(), libc::LOCK_EX) != 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -470,24 +490,51 @@ pub fn read_own_file(path: &str) -> Vec<String> {
 /// Like `read_own_file`, but each entry keeps the start time its line
 /// records, where it records one.
 pub fn read_own_file_timed(path: &str) -> Vec<TimedEntry> {
-    use std::os::unix::fs::PermissionsExt;
     let old = std::fs::read(path)
         .ok()
         .filter(|d| d.starts_with(b"#V2\n"))
         .map(|d| read_rustyline_text(&String::from_utf8_lossy(&d)));
     if let Some(entries) = old {
-        let tmp = format!("{}.new", path);
-        let converted = write_zsh_file(&tmp, &entries, false)
-            .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)))
-            .and_then(|_| std::fs::rename(path, format!("{}.rustyline", path)))
-            .and_then(|_| std::fs::rename(&tmp, path));
-        if converted.is_err() {
+        if convert_rustyline(path, &entries).is_err() {
             // Left as it was; nothing is appended in the other format.
-            let _ = std::fs::remove_file(&tmp);
             return entries.into_iter().map(|e| (None, e)).collect();
         }
     }
     read_zsh_file_timed(path).unwrap_or_default()
+}
+
+// Rewrites a rustyline-format history file in zsh's format, keeping
+// the original beside it as `<path>.rustyline`. The converted file is
+// written to a random sibling temp (mkstemp: O_EXCL, 0600 from
+// creation) and renamed over the path: the old code wrote through the
+// predictable name `{path}.new`, so a symlink planted there received
+// the history contents and then a chmod to 0600.
+fn convert_rustyline(path: &str, entries: &[String]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    let mut tmpl = format!("{}.newXXXXXX", path).into_bytes();
+    tmpl.push(0);
+    let fd = crate::sys::mkstemp(&mut tmpl);
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let tmp = String::from_utf8_lossy(&tmpl[..tmpl.len() - 1]).into_owned();
+    let timed: Vec<TimedEntry> = entries.iter().map(|e| (None, e.clone())).collect();
+    let written = {
+        let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+        f.write_all(zsh_file_text(&timed).as_bytes())
+            .and_then(|_| f.sync_all())
+    };
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    let moved = std::fs::rename(path, format!("{}.rustyline", path))
+        .and_then(|_| std::fs::rename(&tmp, path));
+    if moved.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    moved
 }
 
 /// Reads a zsh history file (readhistline): backslash-newline continues
@@ -570,6 +617,45 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn locked_history_path_refuses_a_symlink() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, "original\n").unwrap();
+        let link = dir.path().join("h");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let path = link.to_string_lossy().to_string();
+        assert!(append_timed(&path, "secret command", 1).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original\n");
+    }
+
+    #[test]
+    fn locked_history_path_tightens_loose_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("h");
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let p = path.to_string_lossy().to_string();
+        append_timed(&p, "ls", 1).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn rustyline_conversion_ignores_a_planted_new_symlink() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("h");
+        std::fs::write(&path, "#V2\nls -l\n").unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "keep me\n").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("h.new")).unwrap();
+        let p = path.to_string_lossy().to_string();
+        assert_eq!(read_own_file(&p), ["ls -l"]);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ls -l\n");
     }
 
     #[test]

@@ -1245,3 +1245,40 @@ fn c_locale_length_and_subscripts_count_bytes() {
     );
     assert_eq!(o.stdout, "7\nE2 AD 90 EF B8 8F \n⭐\n3 ⭐\n7\n");
 }
+
+// Round 2 hardening: NO_CLOBBER decided on the opened fd.
+
+#[test]
+fn noclobber_still_refuses_and_clobber_empty_still_allows() {
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::write(dir.path().join("full"), "data\n").unwrap();
+    std::fs::write(dir.path().join("empty"), "").unwrap();
+    let o = run_mode(
+        false,
+        &[
+            "-c",
+            "setopt noclobber; echo x > full; echo rc=$?; echo y > newfile; echo rc=$?",
+        ],
+        "",
+        Some(dir.path()),
+    );
+    assert_eq!(o.stdout, "rc=1\nrc=0\n", "stderr: {}", o.stderr);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("full")).unwrap(),
+        "data\n"
+    );
+    let o = run_mode(
+        false,
+        &[
+            "-c",
+            "setopt noclobber clobberempty; echo z > empty; echo rc=$?",
+        ],
+        "",
+        Some(dir.path()),
+    );
+    assert_eq!(o.stdout, "rc=0\n", "stderr: {}", o.stderr);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("empty")).unwrap(),
+        "z\n"
+    );
+}
