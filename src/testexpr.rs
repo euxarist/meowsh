@@ -334,7 +334,14 @@ fn binary(a: &str, op: &str, b: &str) -> TResult {
 struct TestParser<'a> {
     args: &'a [String],
     pos: usize,
+    depth: usize,
 }
+
+// The deepest `!` / parenthesis nesting in a test expression. Past
+// it the expression is an error instead of a stack overflow: the
+// recursive descent below used to recurse once per `!`, so 20,000
+// of them in `[[ ]]` aborted the shell.
+const MAX_TEST_DEPTH: usize = 512;
 
 impl TestParser<'_> {
     fn peek(&self) -> Option<&str> {
@@ -364,7 +371,13 @@ impl TestParser<'_> {
     fn not(&mut self) -> TResult {
         if self.peek() == Some("!") && self.pos + 1 < self.args.len() {
             self.pos += 1;
-            return Ok(!self.not()?);
+            self.depth += 1;
+            if self.depth > MAX_TEST_DEPTH {
+                return Err("expression nested too deeply".to_string());
+            }
+            let v = self.not();
+            self.depth -= 1;
+            return Ok(!v?);
         }
         self.primary()
     }
@@ -376,7 +389,13 @@ impl TestParser<'_> {
         let rest = self.args.len() - self.pos;
         if a == "(" {
             self.pos += 1;
-            let v = self.or()?;
+            self.depth += 1;
+            if self.depth > MAX_TEST_DEPTH {
+                return Err("expression nested too deeply".to_string());
+            }
+            let v = self.or();
+            self.depth -= 1;
+            let v = v?;
             if self.peek() != Some(")") {
                 return Err("`)' expected".to_string());
             }
@@ -436,7 +455,11 @@ fn eval_test(args: &[String]) -> TResult {
         4 if a[0] == "!" => Ok(!eval_test(&args[1..])?),
         4 if a[0] == "(" && a[3] == ")" => eval_test(&args[1..3]),
         _ => {
-            let mut p = TestParser { args, pos: 0 };
+            let mut p = TestParser {
+                args,
+                pos: 0,
+                depth: 0,
+            };
             let v = p.or()?;
             if p.pos != args.len() {
                 return Err(if crate::exec::sh_emulation_pub() {
@@ -476,6 +499,7 @@ pub fn builtin_test(words: &[String]) -> i32 {
 struct DbParser<'a> {
     toks: &'a [String],
     pos: usize,
+    depth: usize,
 }
 
 fn exp(word: &str) -> Result<String, String> {
@@ -522,7 +546,13 @@ impl DbParser<'_> {
     fn not(&mut self, run: bool) -> TResult {
         if self.peek() == Some("!") {
             self.pos += 1;
-            return Ok(!self.not(run)?);
+            self.depth += 1;
+            if self.depth > MAX_TEST_DEPTH {
+                return Err("expression nested too deeply".to_string());
+            }
+            let v = self.not(run);
+            self.depth -= 1;
+            return Ok(!v?);
         }
         self.primary(run)
     }
@@ -533,7 +563,13 @@ impl DbParser<'_> {
         };
         if t == "(" {
             self.pos += 1;
-            let v = self.or(run)?;
+            self.depth += 1;
+            if self.depth > MAX_TEST_DEPTH {
+                return Err("expression nested too deeply".to_string());
+            }
+            let v = self.or(run);
+            self.depth -= 1;
+            let v = v?;
             if self.peek() != Some(")") {
                 return Err("expected `)'".to_string());
             }
@@ -703,6 +739,7 @@ pub fn eval_dbracket(words: &[String]) -> i32 {
     let mut p = DbParser {
         toks: words,
         pos: 0,
+        depth: 0,
     };
     let result = p.or(true).and_then(|v| {
         if p.pos != words.len() {

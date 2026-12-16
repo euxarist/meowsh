@@ -47,6 +47,16 @@ enum Node {
     End,
 }
 
+// The deepest group nesting or `#` repetition chain a pattern may
+// use. Past it the pattern is bad, like zsh's "bad pattern", instead
+// of recursing until the stack overflows.
+const MAX_PATTERN_DEPTH: usize = 512;
+
+thread_local! {
+    // Depth of (#b) capture recursion (capture / capture_seq).
+    static CAPTURE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 // Compile-time state: EXTENDED_GLOB, KSH_GLOB, SH_GLOB, the case and
 // approximation flags in effect, and (#b) / (#m).
 #[derive(Clone)]
@@ -61,6 +71,10 @@ struct Ctx {
     backref: bool,
     groups: usize,
     matchref: bool,
+    // Group nesting depth, capped by MAX_PATTERN_DEPTH: deeply nested
+    // groups made compile (and the matcher, and capture) recurse until
+    // the stack overflowed and the shell aborted.
+    depth: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -355,6 +369,10 @@ fn at_branch_end(p: &[char], i: usize, nested: bool) -> bool {
 
 fn parse_seq(p: &[char], i: &mut usize, nested: bool, cx: &mut Ctx) -> Node {
     let mut items: Vec<Node> = Vec::new();
+    // How many `#` wrappers the current last item already carries: a
+    // long `a#####...` run otherwise builds a Repeat tree as deep as
+    // the input, and matching recurses over it.
+    let mut last_repeat_depth = 0usize;
     while *i < p.len() {
         let c = p[*i];
         if (nested && c == ')') || (c == '|' && (nested || !cx.shglob) && pat_on("|")) {
@@ -438,6 +456,15 @@ fn parse_seq(p: &[char], i: &mut usize, nested: bool, cx: &mut Ctx) -> Node {
                 }
             },
             '#' if cx.ext && pat_on("#") && !items.is_empty() => {
+                if last_repeat_depth >= MAX_PATTERN_DEPTH {
+                    cx.bad = true;
+                    *i += 1;
+                    if p.get(*i) == Some(&'#') {
+                        *i += 1;
+                    }
+                    continue;
+                }
+                last_repeat_depth += 1;
                 let last = items.pop().unwrap();
                 let min = if p.get(i0 + 1) == Some(&'#') {
                     *i += 1;
@@ -507,12 +534,23 @@ fn parse_seq(p: &[char], i: &mut usize, nested: bool, cx: &mut Ctx) -> Node {
                 *i += len;
             }
             '(' if !cx.shglob && pat_on("(") && group_end(p, i0).is_some() => {
+                if cx.depth >= MAX_PATTERN_DEPTH {
+                    // Too deeply nested: consume the whole group and
+                    // mark the pattern bad instead of recursing.
+                    cx.bad = true;
+                    *i = group_end(p, i0).unwrap();
+                    items.push(Node::Seq(Vec::new()));
+                    last_repeat_depth = 0;
+                    continue;
+                }
                 *i += 1;
                 let slot = cx.backref.then(|| {
                     cx.groups += 1;
                     cx.groups - 1
                 });
+                cx.depth += 1;
                 let inner = parse_alts(p, i, true, cx);
+                cx.depth -= 1;
                 items.push(match (inner, slot) {
                     // This group's own alternatives take its slot.
                     (Node::Alt(alts, None), s) => Node::Alt(alts, s),
@@ -524,6 +562,10 @@ fn parse_seq(p: &[char], i: &mut usize, nested: bool, cx: &mut Ctx) -> Node {
                 *i += 1;
                 items.push(Node::Lit(c, cx.fold, cx.approx));
             }
+        }
+        // Any item other than a `#` wrapper starts a fresh chain.
+        if c != '#' {
+            last_repeat_depth = 0;
         }
     }
     if items.len() == 1 {
@@ -812,8 +854,25 @@ impl Matcher<'_> {
     }
 
     // After a match, finds how `node` covers s[p..e], greedily, and
-    // records (#b) group spans.
+    // records (#b) group spans. Depth is capped: a flat pattern with
+    // thousands of items recursed one frame per item here and could
+    // overflow the stack on a matching string.
     fn capture(&self, node: &Node, p: usize, e: usize, caps: &mut Caps) -> bool {
+        let depth = CAPTURE_DEPTH.with(|d| {
+            let v = d.get() + 1;
+            d.set(v);
+            v
+        });
+        let out = if depth > MAX_PATTERN_DEPTH {
+            false
+        } else {
+            self.capture_node(node, p, e, caps)
+        };
+        CAPTURE_DEPTH.with(|d| d.set(d.get() - 1));
+        out
+    }
+
+    fn capture_node(&self, node: &Node, p: usize, e: usize, caps: &mut Caps) -> bool {
         match node {
             Node::Seq(items) => self.capture_seq(items, p, e, caps),
             Node::Alt(alts, slot) => {
@@ -828,32 +887,117 @@ impl Matcher<'_> {
                 }
                 false
             }
-            Node::Repeat(inner, min, max) => {
-                if p == e && *min == 0 {
-                    return true;
-                }
-                if *max == Some(0) {
-                    return false;
-                }
-                let mids: Vec<usize> = self
-                    .step(inner, &States::from([(p, 0)]))
-                    .keys()
-                    .copied()
-                    .collect();
-                let rest = Node::Repeat(inner.clone(), min.saturating_sub(1), max.map(|m| m - 1));
-                for &mid in mids.iter().rev() {
-                    if mid > p && mid <= e && self.reaches(&rest, mid, e) {
-                        self.capture(inner, p, mid, caps);
-                        return self.capture(&rest, mid, e, caps);
-                    }
-                }
-                p == e && *min == 0
-            }
+            Node::Repeat(inner, min, max) => self.capture_repeat(inner, *min, *max, p, e, caps),
             _ => true,
         }
     }
 
+    // Capture for one Repeat node. The old code recursed once per
+    // repetition and re-ran a full `reaches` step of the remaining
+    // repeat at every level, cloning the rest node each time: roughly
+    // quadratic in the match length, so `(#b)(a)#` over 5,000 letters
+    // took seconds. This computes reachability once, as a table over
+    // (repetitions taken, position), then walks it iteratively.
+    // Very long spans keep the recursive walk rather than building a
+    // table quadratic in the span.
+    fn capture_repeat(
+        &self,
+        inner: &Node,
+        min: usize,
+        max: Option<usize>,
+        p: usize,
+        e: usize,
+        caps: &mut Caps,
+    ) -> bool {
+        if p == e && min == 0 {
+            return true;
+        }
+        if max == Some(0) {
+            return false;
+        }
+        let span = e - p;
+        if span > 8192 {
+            let mids: Vec<usize> = self
+                .step(inner, &States::from([(p, 0)]))
+                .keys()
+                .copied()
+                .collect();
+            let rest = Node::Repeat(
+                Box::new(inner.clone()),
+                min.saturating_sub(1),
+                max.map(|m| m - 1),
+            );
+            for &mid in mids.iter().rev() {
+                if mid > p && mid <= e && self.reaches(&rest, mid, e) {
+                    self.capture(inner, p, mid, caps);
+                    return self.capture(&rest, mid, e, caps);
+                }
+            }
+            return p == e && min == 0;
+        }
+        // step_from[pos - p]: the positions one repetition can reach
+        // from pos, ascending.
+        let mut step_from: Vec<Vec<usize>> = Vec::with_capacity(span + 1);
+        for pos in p..=e {
+            let mids: Vec<usize> = self
+                .step(inner, &States::from([(pos, 0)]))
+                .keys()
+                .copied()
+                .filter(|&m| m > pos && m <= e)
+                .collect();
+            step_from.push(mids);
+        }
+        // can[j][pos - p]: with j repetitions already taken, the rest
+        // of this repeat can still cover s[pos..e] exactly.
+        let mut can = vec![vec![false; span + 1]; span + 2];
+        for j in (0..=span).rev() {
+            for pos in (p..=e).rev() {
+                let idx = pos - p;
+                let mut ok = pos == e && j >= min && max.is_none_or(|m| j <= m);
+                if !ok && j < span && max.is_none_or(|m| j < m) {
+                    ok = step_from[idx].iter().any(|&mid| can[j + 1][mid - p]);
+                }
+                can[j][idx] = ok;
+            }
+        }
+        if !can[0][0] {
+            return false;
+        }
+        // Walk the table, taking the longest first step at each
+        // repetition, as the recursive code did.
+        let mut pos = p;
+        let mut j = 0usize;
+        while pos < e || j < min {
+            let Some(&mid) = step_from[pos - p]
+                .iter()
+                .rev()
+                .find(|&&mid| can[j + 1][mid - p])
+            else {
+                return false;
+            };
+            self.capture(inner, pos, mid, caps);
+            pos = mid;
+            j += 1;
+        }
+        pos == e && j >= min && max.is_none_or(|m| j <= m)
+    }
+
     fn capture_seq(&self, items: &[Node], p: usize, e: usize, caps: &mut Caps) -> bool {
+        let depth = CAPTURE_DEPTH.with(|d| {
+            let v = d.get() + 1;
+            d.set(v);
+            v
+        });
+        let out = if depth > MAX_PATTERN_DEPTH {
+            false
+        } else {
+            self.capture_seq_inner(items, p, e, caps)
+        };
+        CAPTURE_DEPTH.with(|d| d.set(d.get() - 1));
+        out
+    }
+
+    fn capture_seq_inner(&self, items: &[Node], p: usize, e: usize, caps: &mut Caps) -> bool {
         let Some((first, rest)) = items.split_first() else {
             return p == e;
         };
@@ -902,6 +1046,7 @@ impl Pattern {
             groups: 0,
             matchref: false,
             bad: false,
+            depth: 0,
         };
         let root = compile(&p, &mut cx);
         Pattern {

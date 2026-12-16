@@ -1245,3 +1245,42 @@ fn c_locale_length_and_subscripts_count_bytes() {
     );
     assert_eq!(o.stdout, "7\nE2 AD 90 EF B8 8F \n⭐\n3 ⭐\n7\n");
 }
+
+// Round 2 hardening: pattern and test-expression nesting, (#b) capture.
+
+#[test]
+fn deeply_nested_test_expression_errors_instead_of_aborting() {
+    let script = format!("[[ {} x ]]", "! ".repeat(20_000));
+    let o = sh(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_ne!(o.status, Some(0));
+    let script = format!("[[ {} x ]]", "( ".repeat(5_000));
+    let o = sh(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_ne!(o.status, Some(0));
+}
+
+#[test]
+fn deeply_nested_pattern_group_is_bad_not_fatal() {
+    let script = format!(
+        "setopt extendedglob; [[ abc = {}a{} ]]",
+        "(".repeat(20_000),
+        ")".repeat(20_000)
+    );
+    let o = zsh(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    let script = format!("setopt extendedglob; [[ a = a{} ]]", "#".repeat(20_000));
+    let o = zsh(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+}
+
+#[test]
+fn capture_group_over_a_long_repeat_stays_fast_and_correct() {
+    let o = zsh("setopt extendedglob; x=$(printf 'a%.0s' {1..5000}); \
+         [[ $x = (#b)(a)# ]]; echo rc=$? mend=$mend[1]");
+    assert_eq!(o.signal, None);
+    assert_eq!(o.stdout, "rc=0 mend=5000\n", "stderr: {}", o.stderr);
+    let o = zsh("setopt extendedglob; [[ hello = (#b)(h(el)lo) ]]; \
+         echo $match[1] $match[2] $mbegin[2] $mend[2]");
+    assert_eq!(o.stdout, "hello el 2 3\n", "stderr: {}", o.stderr);
+}
