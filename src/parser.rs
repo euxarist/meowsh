@@ -1005,6 +1005,13 @@ impl Parser {
 
     /// Reads elements of an `(...)` array literal after the opening `(`.
     fn parse_array_items(&mut self) -> PResult<Vec<String>> {
+        let outer = std::mem::replace(&mut self.lex.in_array, true);
+        let items = self.parse_array_items_inner();
+        self.lex.in_array = outer;
+        items
+    }
+
+    fn parse_array_items_inner(&mut self) -> PResult<Vec<String>> {
         let mut items = Vec::new();
         loop {
             if self.peek_is_op("(")? && !self.peeked_queued && !self.lex.next_after_blanks_is(")") {

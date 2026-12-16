@@ -792,6 +792,16 @@ fn backslash_brace_in_a_quoted_braced_expansion_is_a_brace() {
     assert_eq!(o.stdout, "1\n");
 }
 
+#[test]
+fn brace_expansion_on_a_new_line_of_an_array_assignment() {
+    // A `{` after a newline inside `name=( ... )` is not a brace group;
+    // `_gcc` builds its option specs this way.
+    let o = zsh("a=(q\n  {x,y}z\n); print -rl -- $a");
+    assert_eq!(o.stdout, "q\nxz\nyz\n", "stderr: {}", o.stderr);
+    let o = zsh("local -a a=(\n{x,y}z\n); print -rl -- $a");
+    assert_eq!(o.stdout, "xz\nyz\n", "stderr: {}", o.stderr);
+}
+
 // A compiled terminfo entry (term(5), legacy format): `am` set and `bw`
 // not, 256 `colors`, `cbt` and `cr` with `bel` absent between them, and
 // the extended capabilities `XT` and `kUP5`.

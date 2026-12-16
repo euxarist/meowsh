@@ -555,6 +555,9 @@ pub struct Lexer {
     pub comments: bool,
     // Inside `{ ... }` command groups: trailing `}` splits off words.
     pub brace_depth: usize,
+    // Reading the elements of a `name=( ... )` array: no word there is
+    // in command position, even after a newline.
+    pub in_array: bool,
     // Alias text put into the input by `insert_text`: how many characters,
     // where the input is again the text given, and whether a line came
     // with it.
@@ -577,6 +580,7 @@ impl Lexer {
             tok_start: 0,
             comments: true,
             brace_depth: 0,
+            in_array: false,
             inserted: 0,
             given_from: 0,
             inserted_line: false,
@@ -994,6 +998,7 @@ impl Lexer {
                 .get(self.pos + 1)
                 .is_some_and(|n| !matches!(n, ' ' | '\t' | '\n'))
             && !crate::options::is_set("ignorebraces")
+            && !self.in_array
             && command_position(&self.chars[..self.pos])
         {
             self.pos += 1;
