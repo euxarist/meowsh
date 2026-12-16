@@ -399,6 +399,11 @@ impl Zle {
         self.handleundo();
         loop {
             if self.ucur == 0 {
+                // A numbered undo can reach the start of the list: finish
+                // via setlastline() so the next edit has the right base.
+                if last_change >= 0 {
+                    break;
+                }
                 return 1;
             }
             let prev = self.ucur - 1;

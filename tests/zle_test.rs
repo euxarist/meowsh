@@ -98,6 +98,19 @@ fn vi_change_command_edits_the_line() {
     assert!(out.contains("[B=good C=4]"), "output: {:?}", out);
 }
 
+// A numbered undo that reaches the start of the change list succeeds and
+// leaves the line as the base for the next edit.
+#[test]
+fn numbered_undo_to_the_start_of_the_change_list() {
+    let rc = "KEYTIMEOUT=1\n\
+         rollback() { local n=$UNDO_CHANGE_NO; LBUFFER+=x; zle .undo $n; ret=$? }\n\
+         zle -N rollback\nbindkey '^W' rollback\n\
+         report() { print -r \"[B=$BUFFER C=$CURSOR R=$ret]\"; BUFFER=; zle accept-line }\n\
+         zle -N report\nbindkey '^X' report\n";
+    let out = on_terminal(rc, "a\x1f\x17b\x18");
+    assert!(out.contains("[B=b C=1 R=0]"), "output: {:?}", out);
+}
+
 #[test]
 fn widgets_see_and_set_the_buffer() {
     let rc = format!(
