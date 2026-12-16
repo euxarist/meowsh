@@ -1245,3 +1245,29 @@ fn c_locale_length_and_subscripts_count_bytes() {
     );
     assert_eq!(o.stdout, "7\nE2 AD 90 EF B8 8F \n⭐\n3 ⭐\n7\n");
 }
+
+// Round 2 hardening: brace expansion product and `:F:` count caps.
+
+#[test]
+fn brace_expansion_product_is_capped() {
+    let groups = "{a,b}".repeat(17);
+    let script = format!("a=({}); echo unreachable", groups);
+    let o = zsh(&script);
+    assert_eq!(o.signal, None);
+    assert_ne!(o.status, Some(0), "stdout: {}", o.stdout);
+    assert!(o.stderr.contains("too many fields"), "stderr: {}", o.stderr);
+    // A moderate product still expands in full.
+    let groups = "{a,b}".repeat(10);
+    let script = format!("a=({}); echo $#a", groups);
+    let o = zsh(&script);
+    assert_eq!(o.stdout, "1024\n", "stderr: {}", o.stderr);
+}
+
+#[test]
+fn f_modifier_repeat_count_is_capped() {
+    let o = zsh("x=abc; echo ${x:F:2000000000:h}");
+    assert_eq!(o.signal, None);
+    assert_eq!(o.stdout, ".\n", "stderr: {}", o.stderr);
+    let o = zsh("x=abc; echo ${x:F:3:t}");
+    assert_eq!(o.stdout, "abc\n", "stderr: {}", o.stderr);
+}
