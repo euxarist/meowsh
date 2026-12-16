@@ -98,7 +98,12 @@ pub fn close(fd: i32) {
     }
 }
 
-/// Reads everything from `fd` until end of file.
+/// Reads everything from `fd` until end of file. Deliberately unbounded: the caller is
+/// command substitution, whose whole contract is "the command's
+/// output, all of it", and zsh has no cap either. Capping or
+/// truncating here would silently corrupt command output; the
+/// bounded single-read case is `sysread -s`, which has its own cap
+/// in zsystem.rs.
 pub fn read_all(fd: i32) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];

@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 
 const SYSREAD_BUFSIZE: usize = 8192;
 
+// The largest single `sysread -s` request. The size used to be
+// allocated in full, zero-filled, up front: `-s` could ask for about
+// 2 GiB, and a failed allocation aborts the process in Rust, so an
+// accidental or scripted huge `-s` killed the whole shell. No caller
+// needs a single read anywhere near this size; reads can repeat.
+const SYSREAD_MAX_BUFSIZE: usize = 16 * 1024 * 1024;
+
 /// zsh's `sys_errnames` for Linux: entry `n` names errno `n + 1`; gaps in
 /// the system's numbering are filled with `E<n>`.
 const SYS_ERRNAMES: [&str; 134] = [
@@ -433,7 +440,11 @@ pub fn builtin_sysread(words: &[String]) -> i32 {
     }
     if let Some(a) = ops.arg('s') {
         match getposint(a, nam) {
-            Some(n) => bufsize = n as usize,
+            Some(n) if (n as usize) <= SYSREAD_MAX_BUFSIZE => bufsize = n as usize,
+            Some(_) => {
+                builtin_err(nam, "read size too large");
+                return 1;
+            }
             None => return 1,
         }
     }

@@ -1245,3 +1245,27 @@ fn c_locale_length_and_subscripts_count_bytes() {
     );
     assert_eq!(o.stdout, "7\nE2 AD 90 EF B8 8F \n⭐\n3 ⭐\n7\n");
 }
+
+// Round 2 hardening: `sysread -s` size cap.
+
+#[test]
+fn sysread_rejects_an_oversized_read_instead_of_allocating_it() {
+    let o = sh("zmodload zsh/system; sysread -s 2000000000 x </dev/null; echo rc=$?");
+    assert_eq!(o.signal, None);
+    assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("read size too large"),
+        "stderr: {}",
+        o.stderr
+    );
+    // Ordinary sizes still work.
+    let o = run(
+        &[
+            "-c",
+            "zmodload zsh/system; sysread -s 100 x; echo rc=$? x=$x",
+        ],
+        "hello\n",
+        None,
+    );
+    assert!(o.stdout.starts_with("rc=0 x=hello"), "stdout: {}", o.stdout);
+}
