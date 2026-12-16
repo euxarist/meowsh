@@ -751,12 +751,73 @@ fn command_subst(src: &str) -> ExpResult<String> {
     r
 }
 
+// Whether `s` is one shell word: no unquoted whitespace and no
+// unquoted operator characters. Quotes and backslash escapes are
+// tracked so `$(< "my file")` still counts as one word.
+fn single_word(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let mut chars = s.chars().peekable();
+    let mut quote: Option<char> = None;
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if q == '"' && c == '\\' {
+                    chars.next();
+                }
+            }
+            None => match c {
+                '\'' | '"' => quote = Some(c),
+                '\\' => {
+                    chars.next();
+                }
+                // A nested substitution is part of the word.
+                '$' if matches!(chars.peek(), Some('(') | Some('{')) => {
+                    let open = chars.next().unwrap();
+                    let close = if open == '(' { ')' } else { '}' };
+                    let mut depth = 1;
+                    for d in chars.by_ref() {
+                        if d == open {
+                            depth += 1;
+                        } else if d == close {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                '`' => {
+                    for d in chars.by_ref() {
+                        if d == '`' {
+                            break;
+                        }
+                    }
+                }
+                _ if c.is_whitespace() => return false,
+                '|' | '&' | ';' | '(' | ')' | '<' | '>' | '\n' => return false,
+                _ => {}
+            },
+        }
+    }
+    quote.is_none()
+}
+
 fn command_subst_braces(src: &str) -> ExpResult<String> {
-    // `$(<file)` reads the file without running a command.
+    // `$(<file)` reads the file without running a command. That fast
+    // path is only for a lone filename: anything else after the `<`
+    // (a second word, a pipe, another operator) is an ordinary command
+    // substitution whose first command is a bare redirection, and it
+    // must run as one. The old check took `$(< file | head)` as a
+    // filename and printed a spurious "no such file" error.
     let trimmed = src.trim();
     if let Some(file) = trimmed
         .strip_prefix('<')
         .filter(|f| !f.starts_with(['<', '&', '(']))
+        .filter(|f| single_word(f.trim()))
     {
         let path = expand_string(file.trim())?;
         let (mut out, status) = match std::fs::read(&path) {

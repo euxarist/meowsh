@@ -2568,19 +2568,26 @@ fn builtin_echo(words: &[String]) -> i32 {
     let mut newline = true;
     // zsh's echo reads escapes unless BSD_ECHO (set in sh emulation).
     let mut escapes = !crate::options::is_set("bsdecho");
-    while let Some(a) = args.first() {
-        let flags = a.strip_prefix('-').unwrap_or("");
-        if !flags.is_empty() && flags.chars().all(|c| matches!(c, 'n' | 'e' | 'E')) {
-            for c in flags.chars() {
-                match c {
-                    'n' => newline = false,
-                    'e' => escapes = true,
-                    _ => escapes = false,
+    // zsh: a lone leading `-` ends option parsing and is not printed
+    // (`echo -` prints an empty line, `echo - x` prints `x`). Only the
+    // first word is special this way: `echo -n -` prints `-`.
+    if args.first().map(String::as_str) == Some("-") {
+        args = &args[1..];
+    } else {
+        while let Some(a) = args.first() {
+            let flags = a.strip_prefix('-').unwrap_or("");
+            if !flags.is_empty() && flags.chars().all(|c| matches!(c, 'n' | 'e' | 'E')) {
+                for c in flags.chars() {
+                    match c {
+                        'n' => newline = false,
+                        'e' => escapes = true,
+                        _ => escapes = false,
+                    }
                 }
+                args = &args[1..];
+            } else {
+                break;
             }
-            args = &args[1..];
-        } else {
-            break;
         }
     }
     let mut text = String::new();
@@ -4855,6 +4862,13 @@ fn builtin_fc(words: &[String]) -> i32 {
     }
     let first = ends.first().copied().unwrap_or((n - 15).max(1));
     let last = ends.get(1).copied().unwrap_or(n);
+    // zsh: when the first event asked for does not exist (including an
+    // empty history), that is an error, not an empty listing. A range
+    // whose first event exists is just clamped at the end.
+    if first > n {
+        builtin_err("fc", &format!("no such event: {}", first));
+        return 1;
+    }
     let mut picked: Vec<(i64, &String)> = (first..=last.min(n))
         .filter_map(|k| lines.get((k - 1) as usize).map(|l| (k, l)))
         .collect();

@@ -389,7 +389,7 @@ fn tokenize(s: &str) -> Result<(Vec<T>, Vec<usize>), String> {
             }
         }
         if !matched {
-            return Err(format!("bad math expression: invalid character: {}", c[i]));
+            return Err(format!("bad math expression: illegal character: {}", c[i]));
         }
     }
     starts.truncate(out.len());

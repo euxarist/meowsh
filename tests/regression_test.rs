@@ -1245,3 +1245,65 @@ fn c_locale_length_and_subscripts_count_bytes() {
     );
     assert_eq!(o.stdout, "7\nE2 AD 90 EF B8 8F \n⭐\n3 ⭐\n7\n");
 }
+
+#[test]
+fn echo_lone_dash_is_an_option_terminator() {
+    // zsh: `echo -` prints an empty line, `echo - x` prints `x`,
+    // `echo - -` prints `-`, and a `-` after -n is printed.
+    let o = zsh("echo -; echo - x; echo - -; echo -n -; echo END");
+    assert_eq!(o.stdout, "\nx\n-\n-END\n");
+}
+
+#[test]
+fn command_subst_redirect_with_pipe_is_not_the_file_form() {
+    // `$(<file)` is the file form only for a lone filename. With a
+    // pipe after it, zsh runs an ordinary command substitution whose
+    // first command is a bare redirection, and meowsh used to print a
+    // spurious "no such file" error naming the whole pipeline instead.
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("data.txt");
+    std::fs::write(&file, "hello world\n").unwrap();
+    let f = file.to_str().unwrap();
+    let o = zsh(&format!(
+        "x=$(< {f} | head -c 3); echo len=${{#x}}; y=$(< {f}); echo val=$y"
+    ));
+    assert_eq!(o.stdout, "len=3\nval=hello world\n");
+    assert!(!o.stderr.contains("No such file"), "stderr: {}", o.stderr);
+}
+
+#[test]
+fn fc_list_beyond_history_is_an_error() {
+    // zsh: listing an event that does not exist is "no such event",
+    // status 1, including a bare `fc -l` on an empty history.
+    let o = zsh("fc -l; echo rc=$?");
+    assert!(o.stdout.contains("rc=1"), "got: {}", o.stdout);
+    assert!(
+        o.stderr.contains("no such event: 1"),
+        "stderr: {}",
+        o.stderr
+    );
+    let o = zsh("fc -l 1 99; echo rc=$?");
+    assert!(o.stdout.contains("rc=1"), "got: {}", o.stdout);
+}
+
+#[test]
+fn integer_params_take_the_base_of_a_based_assignment() {
+    // zsh: `typeset -i n=0x1F` prints back as 16#1F, the base sticks
+    // across later plain assignments, a declared base is not
+    // overridden, and a leading zero alone sets no base.
+    let o = zsh("typeset -i n=0x1F; echo $n; n=255; echo $n; \
+         typeset -i b=2#101; echo $b; \
+         typeset -i8 o; o=0x1F; echo $o; \
+         typeset -i p=010; echo $p");
+    assert_eq!(o.stdout, "16#1F\n16#FF\n2#101\n8#37\n10\n");
+}
+
+#[test]
+fn arith_error_says_illegal_character() {
+    let o = zsh("echo $(( 1 @ 2 ))");
+    assert!(
+        o.stderr.contains("illegal character"),
+        "stderr: {}",
+        o.stderr
+    );
+}
