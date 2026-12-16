@@ -361,23 +361,38 @@ pub fn scan_paren(chars: &[char], i: usize) -> Option<usize> {
 
 // Whether a word after `before` is in command position: at the start,
 // after a separator, or after a reserved word that takes a command.
+// Only the tail of `before` can decide it, so scan backwards: the old
+// version collected and rescanned the whole prefix for every word in a
+// `$(...)`, which made substitution scanning quadratic in word count.
 fn command_position(before: &[char]) -> bool {
-    let text: String = before.iter().collect();
-    let mut t = text.trim_end_matches([' ', '\t']);
-    // A backslash-newline continues the line.
-    while let Some(r) = t.strip_suffix("\\\n") {
-        t = r.trim_end_matches([' ', '\t']);
+    let mut end = before.len();
+    // Trim trailing blanks; a backslash-newline continues the line, so
+    // it is trimmed too, and blanks before it.
+    loop {
+        while end > 0 && matches!(before[end - 1], ' ' | '\t') {
+            end -= 1;
+        }
+        if end >= 2 && before[end - 2] == '\\' && before[end - 1] == '\n' {
+            end -= 2;
+            continue;
+        }
+        break;
     }
+    let t = &before[..end];
     // `name=(`: array elements follow, not a command.
-    if t.ends_with("=(") {
+    if t.ends_with(&['=', '(']) {
         return false;
     }
-    if t.is_empty() || t.ends_with(['(', ';', '&', '|', '\n', '{', '!']) {
+    if t.is_empty() || matches!(t[end - 1], '(' | ';' | '&' | '|' | '\n' | '{' | '!') {
         return true;
     }
-    let last = t.rsplit([' ', '\t', '\n', ';', '(']).next().unwrap_or("");
+    let mut start = end;
+    while start > 0 && !matches!(t[start - 1], ' ' | '\t' | '\n' | ';' | '(') {
+        start -= 1;
+    }
+    let last: String = t[start..end].iter().collect();
     matches!(
-        last,
+        last.as_str(),
         "do" | "then" | "else" | "elif" | "time" | "if" | "while" | "until" | "always"
     )
 }

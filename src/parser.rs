@@ -877,6 +877,10 @@ impl Parser {
             ..SimpleCmd::default()
         };
         let line = cmd.line;
+        // Whether every word so far could be a function name, kept as a
+        // running flag: rescanning `cmd.words` for it on every word made
+        // parsing one long command quadratic in its word count.
+        let mut words_all_func_names = true;
         loop {
             if let Some(r) = self.try_parse_redirect()? {
                 cmd.redirs.push(r);
@@ -903,6 +907,7 @@ impl Parser {
                                 let items = self.parse_array_items()?;
                                 cmd.decl_arrays.push((cmd.words.len(), items));
                             }
+                            words_all_func_names &= is_func_name(&w);
                             cmd.words.push(w);
                             continue;
                         }
@@ -919,6 +924,7 @@ impl Parser {
                 self.peeked = None;
                 match self.lex.glob_word_after_paren() {
                     Some(w) => {
+                        words_all_func_names &= is_func_name(&w);
                         cmd.words.push(w);
                         continue;
                     }
@@ -978,7 +984,7 @@ impl Parser {
             if !cmd.words.is_empty()
                 && cmd.assigns.is_empty()
                 && cmd.redirs.is_empty()
-                && cmd.words.iter().all(|w| is_func_name(w))
+                && words_all_func_names
                 && is_func_name(&word)
                 && self.peek_is_op("(")?
                 && (self.peeked_queued || self.lex.next_after_blanks_is(")"))
@@ -1027,6 +1033,7 @@ impl Parser {
                     traced: false,
                 });
             }
+            words_all_func_names &= is_func_name(&word);
             cmd.words.push(word);
         }
         if cmd.words.is_empty() && cmd.assigns.is_empty() && cmd.redirs.is_empty() {

@@ -1245,3 +1245,40 @@ fn c_locale_length_and_subscripts_count_bytes() {
     );
     assert_eq!(o.stdout, "7\nE2 AD 90 EF B8 8F \n⭐\n3 ⭐\n7\n");
 }
+
+// Round 2 hardening: parsing one long command was quadratic.
+
+#[test]
+fn one_command_with_many_words_parses_in_linear_time() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut script = String::from("echo");
+    for _ in 0..40_000 {
+        script.push_str(" w");
+    }
+    script.push_str(" | wc -w\n");
+    std::fs::write(dir.path().join("words.zsh"), &script).expect("write");
+    let o = run(&["words.zsh"], "", Some(dir.path()));
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "40000\n");
+}
+
+#[test]
+fn many_words_inside_command_substitution_with_case() {
+    let mut inner = String::from("echo a");
+    for _ in 0..2_000 {
+        inner.push_str(" a");
+    }
+    let script = format!(
+        "x=$({}; case b in b) echo hit;; esac); echo $x | tr ' ' '\\n' | tail -1",
+        inner
+    );
+    let o = sh(&script);
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert!(o.stdout.ends_with("hit\n"), "stdout: {}", o.stdout);
+}
+
+#[test]
+fn multi_name_function_definition_still_works() {
+    let o = sh("aa bb () { echo made; }; aa; bb");
+    assert_eq!(o.stdout, "made\nmade\n", "stderr: {}", o.stderr);
+}
