@@ -2138,6 +2138,13 @@ fn param_value(name: &str, sub: Option<&str>) -> ExpResult<Val> {
     // zsh/parameter's $jobstates: a job's state, mark and processes.
     if name == "jobstates" && !with_shell(|s| s.assoc("jobstates").is_some()) {
         let key = expand_string(sub)?;
+        if key == "@" || key == "*" {
+            let values = crate::jobs::job_ids()
+                .into_iter()
+                .filter_map(crate::jobs::job_state_text)
+                .collect();
+            return Ok(Val::List(values, key == "*"));
+        }
         return Ok(
             match key
                 .parse::<i32>()

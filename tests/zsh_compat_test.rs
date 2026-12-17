@@ -2379,3 +2379,35 @@ fn completion_function_changes_to_prefix_are_undone_on_return() {
     );
     assert!(out.contains("got:foo [right]"), "output: {:?}", out);
 }
+
+#[test]
+fn jobstates_star_subscript_is_defined_under_nounset() {
+    let (st, out, err) =
+        sh(r#"set -u; print -r -- "<${jobstates[*]}>"; print -r -- "<$jobstates>""#);
+    assert_eq!(st, 0, "out={:?} err={:?}", out, err);
+    assert_eq!(out, "<>\n<>\n");
+    assert!(err.is_empty(), "err={:?}", err);
+}
+
+#[test]
+fn jobstates_counts_and_values_with_jobs() {
+    let (st, out, err) = sh(r#"
+set -u
+sleep 1 & sleep 1 &
+print -r -- "${#jobstates[*]} ${#jobstates[@]}"
+print -r -- "${jobstates[*]}"
+wait
+"#);
+    assert_eq!(st, 0, "out={:?} err={:?}", out, err);
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("2 2"), "out={:?}", out);
+    let vals = lines.next().unwrap_or("");
+    let parts: Vec<&str> = vals.split_whitespace().collect();
+    assert_eq!(parts.len(), 2, "vals={:?}", vals);
+    assert!(
+        parts.iter().all(|s| s.contains("running:")),
+        "vals={:?}",
+        vals
+    );
+    assert!(err.is_empty(), "err={:?}", err);
+}
