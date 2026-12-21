@@ -4861,12 +4861,22 @@ fn builtin_fc(words: &[String]) -> i32 {
         }
     }
     let first = ends.first().copied().unwrap_or((n - 15).max(1));
-    let last = ends.get(1).copied().unwrap_or(n);
+    // zsh: an omitted final event is the last event when the start exists,
+    // otherwise the start itself (so a missing single event names itself).
+    let last = match ends.get(1).copied() {
+        Some(l) => l,
+        None if first <= n => n,
+        None => first,
+    };
     // zsh: when the first event asked for does not exist (including an
     // empty history), that is an error, not an empty listing. A range
     // whose first event exists is just clamped at the end.
     if first > n {
-        builtin_err("fc", &format!("no such event: {}", first));
+        if first == last {
+            builtin_err("fc", &format!("no such event: {}", first));
+        } else {
+            builtin_err("fc", "no events in that range");
+        }
         return 1;
     }
     let mut picked: Vec<(i64, &String)> = (first..=last.min(n))

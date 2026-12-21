@@ -1525,9 +1525,17 @@ fn command_subst_redirect_with_pipe_is_not_the_file_form() {
 
 #[test]
 fn fc_list_beyond_history_is_an_error() {
-    // zsh: listing an event that does not exist is "no such event",
-    // status 1, including a bare `fc -l` on an empty history.
+    // zsh: listing an event that does not exist is "no such event";
+    // a range whose first event does not exist is "no events in that
+    // range", status 1 in both cases.
     let o = zsh("fc -l; echo rc=$?");
+    assert!(o.stdout.contains("rc=1"), "got: {}", o.stdout);
+    assert!(
+        o.stderr.contains("no such event: 1"),
+        "stderr: {}",
+        o.stderr
+    );
+    let o = zsh("fc -l 1; echo rc=$?");
     assert!(o.stdout.contains("rc=1"), "got: {}", o.stdout);
     assert!(
         o.stderr.contains("no such event: 1"),
@@ -1536,6 +1544,11 @@ fn fc_list_beyond_history_is_an_error() {
     );
     let o = zsh("fc -l 1 99; echo rc=$?");
     assert!(o.stdout.contains("rc=1"), "got: {}", o.stdout);
+    assert!(
+        o.stderr.contains("no events in that range"),
+        "stderr: {}",
+        o.stderr
+    );
 }
 
 #[test]
