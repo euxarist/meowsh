@@ -1551,10 +1551,10 @@ fn integer_params_take_the_base_of_a_based_assignment() {
 }
 
 #[test]
-fn arith_error_says_illegal_character() {
+fn arith_error_says_invalid_character() {
     let o = zsh("echo $(( 1 @ 2 ))");
     assert!(
-        o.stderr.contains("illegal character"),
+        o.stderr.contains("invalid character"),
         "stderr: {}",
         o.stderr
     );
