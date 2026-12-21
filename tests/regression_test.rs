@@ -415,6 +415,25 @@ fn zsh(script: &str) -> Out {
 }
 
 #[test]
+fn integer_params_take_base_from_arithmetic_expressions() {
+    // zsh tracks the last base literal while parsing the arithmetic
+    // expression, so (( r = 0x10 )) and typeset -i v=1+0x2 set the
+    // output base even though the raw assignment text does not start
+    // with it. Bases carry across comma-separated assignments in the
+    // order zsh parses them.
+    let o = zsh("integer r; (( r = 0x10 )); echo $r; \
+         typeset -i v=1+0x2; echo $v; \
+         integer a b; (( a = 10, b = 0x10 )); echo $a $b; \
+         integer c d; (( c = 0x10, d = 10 )); echo $c $d; \
+         typeset -i q; (( q = 2#101 )); echo $q");
+    assert_eq!(
+        o.stdout, "16#10\n16#3\n10 16#10\n16#10 16#A\n2#101\n",
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
 fn trapped_signal_runs_action() {
     let o = sh("trap 'echo caught' USR1; kill -USR1 $$; echo after");
     assert_eq!(o.stdout, "caught\nafter\n");

@@ -837,28 +837,6 @@ fn readonly_error(name: &str, attrs: u32) {
     shell_err(&readonly_text(name, attrs));
 }
 
-/// The output base an integer assignment's text carries, if any: a
-/// `0x` prefix means 16 and `base#digits` means that base. In zsh the
-/// first such base sticks to the parameter: later plain assignments
-/// still print in it. A leading zero alone (octal input) sets no base.
-fn explicit_int_base(value: &str) -> Option<u32> {
-    let t = value.trim();
-    let t = t.strip_prefix(['+', '-']).unwrap_or(t);
-    if t.len() > 2 && (t.starts_with("0x") || t.starts_with("0X")) {
-        return Some(16);
-    }
-    if let Some((b, digits)) = t.split_once('#') {
-        if !digits.is_empty() {
-            if let Ok(base) = b.parse::<u32>() {
-                if (2..=36).contains(&base) {
-                    return Some(base);
-                }
-            }
-        }
-    }
-    None
-}
-
 /// Converts a value for a numeric parameter at assignment: integers
 /// and floats evaluate it arithmetically and keep the number. Other
 /// attributes (case, justification, base) apply when the value is read.
@@ -1452,7 +1430,6 @@ fn var_set_inner(name: &str, value: &str, export: bool) -> bool {
         readonly_error(name, attrs);
         return false;
     }
-    let raw_value = value;
     let value = match convert_for(attrs, value) {
         Ok(v) => v,
         Err(e) => {
@@ -1470,12 +1447,12 @@ fn var_set_inner(name: &str, value: &str, export: bool) -> bool {
     if export || allexport {
         p.attrs |= EXPORT;
     }
-    // zsh: assigning a based value (`0x1F`, `2#101`) to an integer
-    // parameter that has no output base yet gives it that base, and it
-    // sticks for later plain assignments. A base from `typeset -iN`
-    // is not overridden.
+    // zsh: assigning a based value (`0x1F`, `2#101`, or a base carried
+    // by the arithmetic expression) to an integer parameter that has no
+    // output base yet gives it that base, and it sticks for later plain
+    // assignments. A base from `typeset -iN` is not overridden.
     if attrs & INTEGER != 0 && p.base == 0 {
-        if let Some(b) = explicit_int_base(raw_value) {
+        if let Some(b) = crate::arith::last_base() {
             p.base = b;
         }
     }

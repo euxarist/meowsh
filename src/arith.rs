@@ -70,7 +70,7 @@ impl std::fmt::Display for Num {
 
 #[derive(Debug, Clone, PartialEq)]
 enum T {
-    Num(Num),
+    Num(Num, Option<u32>),
     Ident(String),
     Op(&'static str),
 }
@@ -83,6 +83,16 @@ const OPS: &[&str] = &[
 
 thread_local! {
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    // zsh's lastbase: the last base a number literal in the expression
+    // being parsed carried (0x, 0b, base#, octal with OCTAL_ZEROES).
+    // Top-level evaluations leave it set; nested evaluations save and
+    // restore the enclosing value, as math.c does.
+    static LAST_BASE: Cell<Option<u32>> = const { Cell::new(None) };
+    static EVAL_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+pub fn last_base() -> Option<u32> {
+    LAST_BASE.with(|base| base.get())
 }
 
 pub fn parse_number(s: &str) -> Result<i64, String> {
@@ -134,7 +144,7 @@ fn parse_value(s: &str) -> Result<Num, String> {
 
 // zsh's lexconstant: the longest number at `n` (0x, 0b, base#, octal
 // with OCTAL_ZEROES, floats; `_` separates digits) and where it ends.
-fn scan_number(c: &[char], n: usize) -> Result<(Num, usize), String> {
+fn scan_number(c: &[char], n: usize) -> Result<(Num, usize, Option<u32>), String> {
     let digit = |i: usize, base: u32| c.get(i).and_then(|x| x.to_digit(36)).filter(|&d| d < base);
     let int_run = |i: &mut usize, base: u32| -> i64 {
         // zsh's zstrtol: a number too big for 64 bits (or reaching the
@@ -172,8 +182,9 @@ fn scan_number(c: &[char], n: usize) -> Result<(Num, usize), String> {
         let low = c.get(n + 1).map(|x| x.to_ascii_lowercase());
         if matches!(low, Some('x' | 'b')) {
             let mut i = n + 2;
-            let v = int_run(&mut i, if low == Some('x') { 16 } else { 2 });
-            return Ok((Num::I(v), i));
+            let base = if low == Some('x') { 16 } else { 2 };
+            let v = int_run(&mut i, base);
+            return Ok((Num::I(v), i, Some(base)));
         }
         if crate::options::quick("octalzeroes") {
             let mut p = n + 1;
@@ -182,7 +193,7 @@ fn scan_number(c: &[char], n: usize) -> Result<(Num, usize), String> {
             }
             if p > n + 1 && !matches!(c.get(p), Some('.' | 'e' | 'E' | '#')) {
                 let mut i = n + 1;
-                return Ok((Num::I(int_run(&mut i, 8)), i));
+                return Ok((Num::I(int_run(&mut i, 8)), i, Some(8)));
             }
         }
     }
@@ -216,18 +227,20 @@ fn scan_number(c: &[char], n: usize) -> Result<(Num, usize), String> {
         if c.get(i) == Some(&'.') {
             return Err("bad floating point constant".to_string());
         }
-        return Ok((Num::F(v), i));
+        return Ok((Num::F(v), i, None));
     }
     let mut i = n;
     let mut v = int_run(&mut i, 10);
+    let mut base = None;
     if c.get(i) == Some(&'#') {
         i += 1;
         if !(2..=36).contains(&v) {
             return Err(format!("invalid base (must be 2 to 36 inclusive): {}", v));
         }
+        base = Some(v as u32);
         v = int_run(&mut i, v as u32);
     }
-    Ok((Num::I(v), i))
+    Ok((Num::I(v), i, base))
 }
 
 // Tokens and where each starts in the text, for error messages.
@@ -247,9 +260,12 @@ fn tokenize(s: &str) -> Result<(Vec<T>, Vec<usize>), String> {
         starts.truncate(out.len());
         starts.push(i);
         if ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
-            let (v, end) = scan_number(&c, i)?;
+            let (v, end, base) = scan_number(&c, i)?;
             // FORCE_FLOAT: every constant is a float.
-            out.push(T::Num(if force_float { Num::F(v.as_float()) } else { v }));
+            out.push(T::Num(
+                if force_float { Num::F(v.as_float()) } else { v },
+                base,
+            ));
             i = end;
             continue;
         }
@@ -292,7 +308,7 @@ fn tokenize(s: &str) -> Result<(Vec<T>, Vec<usize>), String> {
                 } else {
                     (v & mask.0) | mask.1
                 };
-                out.push(T::Num(Num::I(v)));
+                out.push(T::Num(Num::I(v), None));
                 i = k + 1;
                 continue;
             }
@@ -312,12 +328,12 @@ fn tokenize(s: &str) -> Result<(Vec<T>, Vec<usize>), String> {
                             .map(i64::from)
                             .unwrap_or(x as i64)
                     });
-                out.push(T::Num(Num::I(v)));
+                out.push(T::Num(Num::I(v), None));
                 continue;
             }
             // A `#` not followed by a name is `$#`, as math.c's poundgetfn.
             let n = crate::shell::var_get("#").parse().unwrap_or(0);
-            out.push(T::Num(Num::I(n)));
+            out.push(T::Num(Num::I(n), None));
             i += 1;
             continue;
         }
@@ -370,9 +386,9 @@ fn tokenize(s: &str) -> Result<(Vec<T>, Vec<usize>), String> {
             if sh {
                 out.push(T::Ident(word));
             } else if word.eq_ignore_ascii_case("inf") {
-                out.push(T::Num(Num::F(f64::INFINITY)));
+                out.push(T::Num(Num::F(f64::INFINITY), None));
             } else if word.eq_ignore_ascii_case("nan") {
-                out.push(T::Num(Num::F(f64::NAN)));
+                out.push(T::Num(Num::F(f64::NAN), None));
             } else {
                 out.push(T::Ident(word));
             }
@@ -876,8 +892,11 @@ impl P {
 
     fn postfix(&mut self, skip: bool) -> R {
         match self.peek().cloned() {
-            Some(T::Num(n)) => {
+            Some(T::Num(n, base)) => {
                 self.pos += 1;
+                if let Some(b) = base {
+                    LAST_BASE.with(|last| last.set(Some(b)));
+                }
                 Ok(n)
             }
             Some(T::Ident(name)) => {
@@ -1023,8 +1042,25 @@ fn set_var(name: &str, v: Num) -> Result<Num, String> {
 const NUMERIC_BITS: u32 = crate::params::NUMERIC;
 
 /// Evaluates an arithmetic expression whose parameter expansions and
-/// command substitutions have already been performed.
+/// command substitutions have already been performed. Like zsh's
+/// math.c, a top-level call leaves `last_base` set; nested calls save
+/// and restore the enclosing evaluation's base.
 pub fn eval_num(expr: &str) -> R {
+    let depth = EVAL_DEPTH.with(|d| {
+        let v = d.get();
+        d.set(v + 1);
+        v
+    });
+    let saved = LAST_BASE.with(|last| last.replace(None));
+    let result = eval_num_inner(expr);
+    EVAL_DEPTH.with(|d| d.set(d.get() - 1));
+    if depth > 0 {
+        LAST_BASE.with(|last| last.set(saved));
+    }
+    result
+}
+
+fn eval_num_inner(expr: &str) -> R {
     let (toks, starts) = tokenize(expr)?;
     if toks.is_empty() {
         return Ok(Num::I(0));
