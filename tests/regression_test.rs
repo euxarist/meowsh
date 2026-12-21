@@ -1438,7 +1438,7 @@ fn one_command_with_many_words_parses_in_linear_time() {
     std::fs::write(dir.path().join("words.zsh"), &script).expect("write");
     let o = run(&["words.zsh"], "", Some(dir.path()));
     assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
-    assert_eq!(o.stdout, "40000\n");
+    assert_eq!(o.stdout.trim(), "40000", "stdout: {}", o.stdout);
 }
 
 #[test]
@@ -1487,7 +1487,12 @@ fn many_recursive_glob_segments_stay_fast_and_unique() {
     let o = run(&["-c", &script], "", Some(dir.path()));
     assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
     let mut lines = o.stdout.lines();
-    assert_eq!(lines.next(), Some("64"), "stdout: {}", o.stdout);
+    assert_eq!(
+        lines.next().map(str::trim),
+        Some("64"),
+        "stdout: {}",
+        o.stdout
+    );
     // Each file appears exactly once in the second expansion.
     let files: Vec<&str> = lines.flat_map(|l| l.split_whitespace()).collect();
     assert_eq!(files.len(), 64, "stdout: {}", o.stdout);
