@@ -14,7 +14,7 @@ A POSIX-compliant shell implementation.
 ## Installing
 
 Prebuilt binaries for Linux (`x86_64`, `aarch64`) and macOS (`aarch64`, `x86_64`) are published on the [GitHub Releases](https://github.com/euxarist/meowsh/releases) page as `meowsh-<tag>-<target>.tar.gz` archives with `SHA256SUMS.txt`. Each
-archive includes the `meowsh.1` man page.
+archive includes the `meowsh.1` man page and the licences.
 
 ## Building
 
@@ -290,3 +290,10 @@ cargo build --release
 python3 scripts/ztst.py --zsh-src ../zsh            # summary per file
 python3 scripts/ztst.py --zsh-src ../zsh -v D04parameter  # show failures
 ```
+
+## License
+
+Much of meowsh, including its line editor, completion system and modules,
+is ported from [zsh](https://www.zsh.org/) and stays under zsh's licence:
+keep [LICENSE-ZSH](LICENSE-ZSH) with every copy, source or binary. The rest
+is released into the public domain; see [LICENSE](LICENSE).
