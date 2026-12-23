@@ -176,6 +176,30 @@ pub fn functions_special() -> bool {
     with_shell(|s| s.param("functions").is_none())
 }
 
+/// `${functions[name]}`: a function's body as text.
+pub fn function_body(name: &str) -> Option<String> {
+    let body = with_shell(|s| s.functions.get(name).map(|f| f.body.clone()))?;
+    let text = crate::deparse::function_text(name, &body, None);
+    let lines: Vec<&str> = text.trim_end_matches('\n').lines().collect();
+    // A body with redirections keeps its braces.
+    if matches!(body.as_ref(), crate::types::Node::Redirected { .. }) && lines.len() >= 2 {
+        return Some(format!("{{\n{}", lines[1..].join("\n")));
+    }
+    let inner = if lines.len() >= 2 {
+        &lines[1..lines.len() - 1]
+    } else {
+        &lines[..]
+    };
+    Some(inner.join("\n"))
+}
+
+/// `${(k)functions}`: the functions' names, sorted.
+pub fn function_names() -> Vec<String> {
+    let mut names: Vec<String> = with_shell(|s| s.functions.keys().cloned().collect());
+    names.sort();
+    names
+}
+
 /// `functions[name]=body`: defines function `name` from its body text.
 pub fn set_function(name: &str, body: &str) -> bool {
     let quoted = format!("'{}'", name.replace('\'', "'\\''"));

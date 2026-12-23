@@ -2140,14 +2140,6 @@ fn keys_subscript_value(name: &str, sub: &str) -> ExpResult<Val> {
     if resolved.contains('[') {
         return param_value(name, Some(sub));
     }
-    if resolved == "functions" && !with_shell(|s| s.assoc("functions").is_some()) {
-        let k = assoc_key(sub)?;
-        return Ok(if with_shell(|s| s.functions.contains_key(&k)) {
-            Val::Str(k)
-        } else {
-            Val::Unset
-        });
-    }
     if resolved == "commands"
         && crate::modules::feature_available("p:commands")
         && with_shell(|s| {
@@ -2246,34 +2238,6 @@ fn param_value(name: &str, sub: Option<&str>) -> ExpResult<Val> {
             crate::zle::refresh::refresh_term::termcap_lookup(&key).map_or(Val::Unset, Val::Str)
         );
     }
-    // zsh/parameter's $functions: a function's body as text.
-    if name == "functions" && !with_shell(|s| s.assoc("functions").is_some()) {
-        let key = expand_string(sub)?;
-        return Ok(
-            match with_shell(|s| s.functions.get(&key).map(|f| f.body.clone())) {
-                Some(body) => {
-                    let text = crate::deparse::function_text(&key, &body, None);
-                    let lines: Vec<&str> = text.trim_end_matches('\n').lines().collect();
-                    // A body with redirections keeps its braces.
-                    if matches!(body.as_ref(), crate::types::Node::Redirected { .. })
-                        && lines.len() >= 2
-                    {
-                        let mut t = String::from("{\n");
-                        t.push_str(&lines[1..].join("\n"));
-                        Val::Str(t)
-                    } else {
-                        let inner = if lines.len() >= 2 {
-                            &lines[1..lines.len() - 1]
-                        } else {
-                            &lines[..]
-                        };
-                        Val::Str(inner.join("\n"))
-                    }
-                }
-                None => Val::Unset,
-            },
-        );
-    }
     if name == "commands"
         && crate::modules::feature_available("p:commands")
         && with_shell(|s| {
@@ -2287,7 +2251,8 @@ fn param_value(name: &str, sub: Option<&str>) -> ExpResult<Val> {
             None => Val::Unset,
         });
     }
-    let is_assoc = with_shell(|s| s.assoc(name).is_some());
+    let is_assoc = with_shell(|s| s.assoc(name).is_some())
+        || (name == "functions" && crate::zparam::functions_special());
     if !is_assoc {
         return apply_subscript(lookup(name), sub);
     }
@@ -2340,11 +2305,13 @@ fn param_value(name: &str, sub: Option<&str>) -> ExpResult<Val> {
             });
         }
         let mut found = keys.iter().filter_map(|k| {
-            let v = assoc_get(name, k).unwrap_or_default();
+            // A key search needs no values, which are costly to make for
+            // $functions.
             if want_value {
+                let v = assoc_get(name, k).unwrap_or_default();
                 hit(&v).then(|| (k.clone(), v))
             } else {
-                hit(k).then(|| (k.clone(), v))
+                hit(k).then(|| (k.clone(), String::new()))
             }
         });
         // (I)/(R) on a hash give every match; (i)/(r) the first.
@@ -4766,14 +4733,6 @@ fn braced_inner(body: &[char], mode: Mode) -> ExpResult<Val> {
             v
         } else if name == "commands" && sub.is_none() && flags.keys {
             Val::List(crate::shell::all_commands(), false)
-        } else if name == "functions"
-            && sub.is_none()
-            && flags.keys
-            && !with_shell(|s| s.assoc("functions").is_some())
-        {
-            let mut names: Vec<String> = with_shell(|s| s.functions.keys().cloned().collect());
-            names.sort();
-            Val::List(names, false)
         } else if flags.keys
             && (sub.is_none()
                 || (matches!(sub.as_deref(), Some("@" | "*")) && assoc_keys(&name).is_some()))

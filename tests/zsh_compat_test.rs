@@ -2411,3 +2411,19 @@ wait
     );
     assert!(err.is_empty(), "err={:?}", err);
 }
+
+#[test]
+fn functions_parameter_as_a_whole_compat() {
+    let (st, out, err) = sh("f() { print 1 }; g() { print 2 }; \
+         print ${#functions} $#functions ${#functions[@]} ${+functions} $(( ${#functions} )); \
+         print -r -- ${(k)functions}; print -r -- \"${(@v)functions}\"; \
+         for k v in \"${(@kv)functions}\"; do print -r -- \"$k=$v\"; done; \
+         print -r -- ${functions[(I)f*]} ${(k)functions[(I)g*]} ${functions[(r)*2*]}; \
+         unfunction f; print $#functions; \
+         () { local -A functions=(x 1 y 2 z 3); print $#functions ${functions[x]} }");
+    assert_eq!(st, 0, "out={:?} err={:?}", out, err);
+    assert_eq!(
+        out,
+        "2 2 2 1 2\nf g\n\tprint 1 \tprint 2\nf=\tprint 1\ng=\tprint 2\nf g \tprint 2\n1\n3 1\n"
+    );
+}

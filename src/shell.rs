@@ -791,6 +791,7 @@ pub fn var_exists(name: &str) -> bool {
         )
         || (matches!(name, "terminfo" | "termcap")
             && crate::modules::feature_available(&format!("p:{}", name)))
+        || (name == "functions" && crate::zparam::functions_special())
         || (name == "ARGC" && !crate::exec::sh_emulation_pub())
         || (matches!(name, "COLUMNS" | "LINES") && terminal_size().is_some())
     {
@@ -1927,6 +1928,9 @@ pub fn assoc_get(name: &str, key: &str) -> Option<String> {
     if let Some(lvl) = param_lvl {
         crate::zgdbm::on_read_refresh(name, lvl);
     } else {
+        if name == "functions" && crate::zparam::functions_special() {
+            return crate::zparam::function_body(key);
+        }
         if name == "terminfo" && crate::modules::feature_available("p:terminfo") {
             return crate::zle::refresh::refresh_term::terminfo_lookup(key);
         }
@@ -1946,6 +1950,14 @@ pub fn assoc_values(name: &str) -> Option<Vec<String>> {
         shell.assoc(name).is_some()
     };
     if !has_param {
+        if name == "functions" && crate::zparam::functions_special() {
+            return Some(
+                crate::zparam::function_names()
+                    .iter()
+                    .filter_map(|n| crate::zparam::function_body(n))
+                    .collect(),
+            );
+        }
         if name == "terminfo" && crate::modules::feature_available("p:terminfo") {
             return Some(
                 crate::zle::refresh::refresh_term::terminfo_entries()
@@ -1983,6 +1995,9 @@ pub fn assoc_keys(name: &str) -> Option<Vec<String>> {
     if let Some(lvl) = param_lvl {
         crate::zgdbm::on_read_refresh(name, lvl);
     } else {
+        if name == "functions" && crate::zparam::functions_special() {
+            return Some(crate::zparam::function_names());
+        }
         if name == "terminfo" && crate::modules::feature_available("p:terminfo") {
             return Some(
                 crate::zle::refresh::refresh_term::terminfo_entries()
