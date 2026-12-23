@@ -592,7 +592,8 @@ impl Zle {
     pub fn getkeymapcmd(&mut self, km: &KeymapRef) -> (Option<Bind>, bool) {
         let mut func: Option<Bind> = None;
         let mut lastlen = 0usize;
-        let mut lastc = self.lastchar;
+        let startc = self.lastchar;
+        let mut lastc = startc;
         let mut timeout = false;
         let mut csi = 0usize;
         let mut oscdcs = 0usize;
@@ -648,6 +649,9 @@ impl Zle {
                             self.keybuf.truncate(csi - 2);
                             timeout = false;
                             csi = 0;
+                            if lastlen > self.keybuf.len() {
+                                (func, lastlen, lastc) = (None, 0, startc);
+                            }
                             continue;
                         }
                         func = Some(Bind::Widget("undefined-key".into()));
@@ -662,6 +666,10 @@ impl Zle {
                     self.keybuf.truncate(oscdcs - 2);
                     timeout = false;
                     oscdcs = 0;
+                    // A binding matched inside the reply goes with it.
+                    if lastlen > self.keybuf.len() {
+                        (func, lastlen, lastc) = (None, 0, startc);
+                    }
                     continue;
                 }
             } else if n >= 2

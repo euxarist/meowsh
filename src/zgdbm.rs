@@ -161,7 +161,7 @@ thread_local! {
 }
 
 fn file_stamp(path: &str) -> Option<(SystemTime, u64)> {
-    let m = std::fs::metadata(path).ok()?;
+    let m = std::fs::metadata(crate::shell::os_path(path)).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
 
@@ -516,7 +516,7 @@ pub fn builtin_ztie(words: &[String]) -> i32 {
         file.clone()
     } else {
         std::env::current_dir()
-            .map(|cwd| cwd.join(&file).to_string_lossy().into_owned())
+            .map(|cwd| crate::shell::path_zstr(cwd.join(crate::shell::os_path(&file))))
             .unwrap_or_else(|_| file.clone())
     };
     let Some(dbf) = open_handle(&abs_path, readonly) else {

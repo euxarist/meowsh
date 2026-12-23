@@ -342,7 +342,7 @@ pub fn write_zsh_file_timed(
             .append(append)
             .truncate(!append)
             .mode(0o600)
-            .open(path)?
+            .open(crate::shell::os_path(path))?
     };
     #[cfg(not(unix))]
     let mut f = std::fs::OpenOptions::new()
@@ -350,7 +350,7 @@ pub fn write_zsh_file_timed(
         .create(true)
         .append(append)
         .truncate(!append)
-        .open(path)?;
+        .open(crate::shell::os_path(path))?;
     f.write_all(text.as_bytes())
 }
 
@@ -404,7 +404,7 @@ fn open_locked(path: &str) -> std::io::Result<std::fs::File> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(path)?;
+        .open(crate::shell::os_path(path))?;
     let md = f.metadata()?;
     if !md.is_file() || md.uid() != unsafe { libc::geteuid() } {
         return Err(std::io::Error::from_raw_os_error(libc::EPERM));
@@ -489,7 +489,7 @@ pub fn read_own_file(path: &str) -> Vec<String> {
 /// Like `read_own_file`, but each entry keeps the start time its line
 /// records, where it records one.
 pub fn read_own_file_timed(path: &str) -> Vec<TimedEntry> {
-    let old = std::fs::read(path)
+    let old = std::fs::read(crate::shell::os_path(path))
         .ok()
         .filter(|d| d.starts_with(b"#V2\n"))
         .map(|d| read_rustyline_text(&String::from_utf8_lossy(&d)));
@@ -549,7 +549,7 @@ pub fn read_zsh_file(path: &str) -> std::io::Result<Vec<String>> {
 /// (`: start:elapsed;command`) keeps its start time; any other entry
 /// has none.
 pub fn read_zsh_file_timed(path: &str) -> std::io::Result<Vec<TimedEntry>> {
-    let data = std::fs::read(path)?;
+    let data = std::fs::read(crate::shell::os_path(path))?;
     let text = String::from_utf8_lossy(&data);
     let mut out = Vec::new();
     let mut cur = String::new();

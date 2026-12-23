@@ -108,9 +108,9 @@ fn bslashcolon2(s: &str) -> String {
 fn ztat(nam: &str, ls: bool) -> Option<Metadata> {
     let get = |p: &str| {
         if ls {
-            std::fs::symlink_metadata(p)
+            std::fs::symlink_metadata(crate::shell::os_path(p))
         } else {
-            std::fs::metadata(p)
+            std::fs::metadata(crate::shell::os_path(p))
         }
     };
     get(nam)
@@ -1678,11 +1678,11 @@ fn cfp_add_sdirs(
         let mut p = 0;
         let prog = Pattern::new(&pat_from_tokens(&tokenize(&f)));
         let fs = string(&f);
-        let fst = std::fs::metadata(&fs).ok();
+        let fst = std::fs::metadata(crate::shell::os_path(&fs)).ok();
         for m in orig {
             let hit = prog.matches(m)
                 || fst.as_ref().is_some_and(|st1| {
-                    std::fs::metadata(if m.is_empty() { "." } else { m.as_str() })
+                    std::fs::metadata(crate::shell::os_path(if m.is_empty() { "." } else { m }))
                         .is_ok_and(|st2| same_file(st1, &st2))
                 });
             if !hit {
@@ -1751,7 +1751,7 @@ fn cf_ignore(names: &[String], ign: &mut Vec<String>, style: &str, path: &str) {
     let pl = path.len();
     let tpar = style.contains("parent");
     let est = if style.contains("pwd") {
-        std::fs::symlink_metadata(crate::shell::var_get("PWD")).ok()
+        std::fs::symlink_metadata(crate::shell::os_path(&crate::shell::var_get("PWD"))).ok()
     } else {
         None
     };

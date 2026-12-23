@@ -632,11 +632,11 @@ fn read_u32(data: &[u8], off: usize, swap: bool) -> Option<u32> {
 /// returns its decoded compiled AST nodes, emitting zsh's diagnostic if malformed.
 pub fn try_load_compiled(source_path: &str) -> Option<Vec<Node>> {
     let zwc_path = format!("{}.zwc", source_path);
-    let zwc_meta = std::fs::metadata(&zwc_path).ok()?;
+    let zwc_meta = std::fs::metadata(crate::shell::os_path(&zwc_path)).ok()?;
     if !zwc_meta.is_file() {
         return None;
     }
-    if let Ok(src_meta) = std::fs::metadata(source_path) {
+    if let Ok(src_meta) = std::fs::metadata(crate::shell::os_path(source_path)) {
         let zwc_mt = zwc_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let src_mt = src_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         if zwc_mt < src_mt {
@@ -658,7 +658,7 @@ pub fn try_load_compiled(source_path: &str) -> Option<Vec<Node>> {
 }
 
 fn load_entry(zwc_path: &str, name: &str) -> Option<Vec<u8>> {
-    let data = std::fs::read(zwc_path).ok()?;
+    let data = std::fs::read(crate::shell::os_path(zwc_path)).ok()?;
     if data.len() < FD_PRELEN * 4 + 4 {
         return None;
     }
@@ -792,7 +792,7 @@ pub fn builtin_zcompile(words: &[String]) -> i32 {
         return 1;
     }
     if test_only {
-        let data = match std::fs::read(&files[0]) {
+        let data = match std::fs::read(crate::shell::os_path(&files[0])) {
             Ok(d) => d,
             Err(_) => return 1,
         };
@@ -821,7 +821,7 @@ pub fn builtin_zcompile(words: &[String]) -> i32 {
 
     let mut entries = Vec::with_capacity(src_files.len());
     for sf in &src_files {
-        let bytes = match std::fs::read(sf) {
+        let bytes = match std::fs::read(crate::shell::os_path(sf)) {
             Ok(b) => b,
             Err(e) => {
                 builtin_err(
@@ -856,13 +856,13 @@ pub fn builtin_zcompile(words: &[String]) -> i32 {
     }
 
     let zwc = build_zwc(&entries);
-    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(crate::shell::os_path(&out_path));
     match std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o444)
-        .open(&out_path)
+        .open(crate::shell::os_path(&out_path))
     {
         Ok(mut f) => {
             use std::io::Write;

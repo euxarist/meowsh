@@ -4856,7 +4856,7 @@ fn spdist(s: &[char], t: &[char], thresh: i32) -> i32 {
 fn mindist(dir: &str, guess: &[char], wantdir: bool) -> (i32, String) {
     let dir = if dir.is_empty() { "." } else { dir };
     let g = string(guess);
-    if let Ok(m) = std::fs::metadata(format!("{}/{}", dir, g)) {
+    if let Ok(m) = std::fs::metadata(crate::shell::os_path(&format!("{}/{}", dir, g))) {
         if !wantdir || m.is_dir() {
             return (0, g);
         }
@@ -4864,9 +4864,9 @@ fn mindist(dir: &str, guess: &[char], wantdir: bool) -> (i32, String) {
     let ignore = crate::shell::var_get_opt("CORRECT_IGNORE_FILE");
     let mut best = String::new();
     let mut d = 100;
-    if let Ok(entries) = std::fs::read_dir(dir) {
+    if let Ok(entries) = std::fs::read_dir(crate::shell::os_path(dir)) {
         for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
+            let name = crate::shell::path_zstr(e.file_name());
             if ignore
                 .as_deref()
                 .is_some_and(|pat| crate::pattern::matches(pat, &name))
@@ -4876,7 +4876,8 @@ fn mindist(dir: &str, guess: &[char], wantdir: bool) -> (i32, String) {
             let nd = spdist(&chars(&name), guess, guess.len() as i32 / 4 + 1);
             if nd <= d {
                 if wantdir
-                    && !std::fs::metadata(format!("{}/{}", dir, name)).is_ok_and(|m| m.is_dir())
+                    && !std::fs::metadata(crate::shell::os_path(&format!("{}/{}", dir, name)))
+                        .is_ok_and(|m| m.is_dir())
                 {
                     continue;
                 }
@@ -5030,7 +5031,7 @@ pub fn spckword(z: &mut Zle, s: &mut Vec<char>, cmd: bool) {
             preflen = guess.len().saturating_sub(s.len() - t - 1);
         }
         let gs = string(&guess);
-        if std::path::Path::new(&gs).exists() {
+        if crate::shell::os_path(&gs).exists() {
             return;
         }
         best = spname(&guess);

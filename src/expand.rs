@@ -717,12 +717,12 @@ fn tilde(chars: &[char], i: usize, assign: bool) -> Result<Option<(String, usize
 fn home_of(user: Option<&str>) -> Option<String> {
     let pw = match user {
         Some(u) => {
-            let cu = std::ffi::CString::new(u).ok()?;
+            let cu = std::ffi::CString::new(crate::shell::zstr_to_bytes(u)).ok()?;
             crate::sys::getpwnam(&cu)
         }
         None => crate::sys::getpwuid(crate::sys::getuid()),
     }?;
-    pw.dir.map(|d| String::from_utf8_lossy(&d).into_owned())
+    pw.dir.map(|d| crate::shell::bytes_to_zstr(&d))
 }
 
 fn unescape_bquote(inner: &[char], in_dq: bool) -> String {
@@ -820,7 +820,7 @@ fn command_subst_braces(src: &str) -> ExpResult<String> {
         .filter(|f| single_word(f.trim()))
     {
         let path = expand_string(file.trim())?;
-        let (mut out, status) = match std::fs::read(&path) {
+        let (mut out, status) = match std::fs::read(crate::shell::os_path(&path)) {
             Ok(b) => (crate::shell::bytes_to_zstr(&b), 0),
             Err(e) => {
                 eprintln!("meowsh: {}: {}", path, e);
@@ -2687,8 +2687,8 @@ fn apply_one(m: &Modifier, s: &str, subst: &Option<(String, String)>) -> String 
         'r' => path_root(s),
         'e' => path_ext(s),
         'a' => absolute_path(s),
-        'A' => std::fs::canonicalize(absolute_path(s))
-            .map(|p| p.to_string_lossy().into_owned())
+        'A' => std::fs::canonicalize(crate::shell::os_path(&absolute_path(s)))
+            .map(crate::shell::path_zstr)
             .unwrap_or_else(|_| absolute_path(s)),
         'P' => realpath_p(s),
         'c' => crate::shell::find_command(s).unwrap_or_else(|| s.to_string()),
@@ -2955,13 +2955,13 @@ fn realpath_p(s: &str) -> String {
                 resolved.pop();
             }
             _ => {
-                let cand = resolved.join(&comp);
+                let cand = resolved.join(crate::shell::os_path(&comp));
                 if hops < 40
                     && std::fs::symlink_metadata(&cand).is_ok_and(|m| m.file_type().is_symlink())
                 {
                     if let Ok(target) = std::fs::read_link(&cand) {
                         hops += 1;
-                        let target_str = target.to_string_lossy();
+                        let target_str = crate::shell::path_zstr(&target);
                         if target.is_absolute() {
                             resolved = std::path::PathBuf::from("/");
                         }
@@ -2976,11 +2976,11 @@ fn realpath_p(s: &str) -> String {
                         continue;
                     }
                 }
-                resolved.push(comp);
+                resolved.push(crate::shell::os_path(&comp));
             }
         }
     }
-    resolved.to_string_lossy().into_owned()
+    crate::shell::path_zstr(resolved)
 }
 
 // zsh `:q` / `(q)`: backslash before the characters special to the
@@ -3912,7 +3912,11 @@ fn apply_flags(val: Val, f: &PFlags, quoted: bool) -> ExpResult<Val> {
                         .filter(|&v| !c_loc || v <= 0x7f)
                         .and_then(char::from_u32);
                     match valid {
-                        Some(c) => out.push(c.to_string()),
+                        Some(c) => {
+                            let mut s = String::new();
+                            crate::shell::push_real_char(&mut s, c);
+                            out.push(s);
+                        }
                         None if f.report => return fail("character not in range"),
                         None if n >= 0 => {
                             out.push(crate::shell::raw_byte_char((n & 0xff) as u8).to_string());
@@ -4356,7 +4360,7 @@ fn nofork(body: &[char], quoted: bool) -> ExpResult<Option<Val>> {
             let mut bytes = Vec::new();
             let _ = f.seek(std::io::SeekFrom::Start(0));
             let _ = f.read_to_end(&mut bytes);
-            let mut out = String::from_utf8_lossy(&bytes).into_owned();
+            let mut out = crate::shell::bytes_to_zstr(&bytes);
             // Unquoted, zsh drops one trailing newline; emulations drop
             // them all, quoted or not.
             if with_shell(|s| s.emulation != crate::options::Emulation::Zsh) {
@@ -5777,7 +5781,8 @@ fn ansi_c_opts(
                         if v > 0x7f && crate::shell::is_c_locale() {
                             return Err("character not in range".to_string());
                         }
-                        out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
+                        let c = char::from_u32(v).unwrap_or('\u{fffd}');
+                        crate::shell::push_real_char(&mut out, c);
                     }
                     None => {
                         out.push('\\');
@@ -6213,7 +6218,7 @@ fn glob_piece(piece: &[(char, u8)], do_glob: bool) -> Globbed {
     }
     if crate::options::is_set("markdirs") {
         for m in matches.iter_mut() {
-            if !m.ends_with('/') && std::path::Path::new(m).is_dir() {
+            if !m.ends_with('/') && crate::shell::os_path(m).is_dir() {
                 m.push('/');
             }
         }

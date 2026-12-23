@@ -1638,9 +1638,9 @@ fn ztat(nam: &str, ls: bool) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     let get = |p: &str| {
         if ls {
-            std::fs::symlink_metadata(p)
+            std::fs::symlink_metadata(crate::shell::os_path(p))
         } else {
-            std::fs::metadata(p)
+            std::fs::metadata(crate::shell::os_path(p))
         }
     };
     let unquoted: String = rembslash(&chars(nam)).into_iter().collect();

@@ -37,6 +37,20 @@ pub fn with_shell<R>(f: impl FnOnce(&mut Shell) -> R) -> R {
     f(&mut guard)
 }
 
+/// Parameters that are the process's user and group. In every emulation
+/// they are never taken from the environment, and assigning one changes
+/// who the shell runs as.
+pub const ID_NAMES: &[&str] = &["UID", "EUID", "GID", "EGID", "USERNAME"];
+
+// What the environment had for ID_NAMES: child processes still see it.
+static INHERITED_IDS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+
+/// The environment's own values for ID_NAMES. Kept out of `build_env`,
+/// where one would mean `UID=n command`.
+pub fn inherited_ids() -> &'static [(String, String)] {
+    INHERITED_IDS.get().map_or(&[], Vec::as_slice)
+}
+
 pub fn shell_init() {
     let mut shell = SHELL.shell.lock().unwrap_or_else(|e| e.into_inner());
     shell.shell_pid = std::process::id() as i32;
@@ -47,16 +61,20 @@ pub fn shell_init() {
     // Every environment variable becomes an exported shell variable.
     {
         use std::os::unix::ffi::OsStrExt;
+        let mut ids = Vec::new();
         for (key, value) in env::vars_os() {
             let Some(key) = key.to_str() else {
                 continue;
             };
-            if crate::lexer::is_valid_name(key) {
+            if ID_NAMES.contains(&key) {
+                ids.push((key.to_string(), bytes_to_zstr(value.as_bytes())));
+            } else if crate::lexer::is_valid_name(key) {
                 let mut p = Param::scalar(bytes_to_zstr(value.as_bytes()));
                 p.attrs = EXPORT;
                 shell.params.insert(key.to_string(), p);
             }
         }
+        let _ = INHERITED_IDS.set(ids);
     }
 
     let set_default = |shell: &mut Shell, name: &str, value: String, attrs: u32| {
@@ -327,14 +345,14 @@ fn initial_pwd(inherited: Option<&str>) -> Option<String> {
     let cwd = env::current_dir().ok()?;
     if let Some(p) = inherited {
         if p.starts_with('/') {
-            if let (Ok(a), Ok(b)) = (std::fs::metadata(p), std::fs::metadata(&cwd)) {
+            if let (Ok(a), Ok(b)) = (std::fs::metadata(os_path(p)), std::fs::metadata(&cwd)) {
                 if a.dev() == b.dev() && a.ino() == b.ino() {
                     return Some(p.to_string());
                 }
             }
         }
     }
-    Some(cwd.to_string_lossy().into_owned())
+    Some(path_zstr(cwd))
 }
 
 pub fn opt_set(flag: u32) -> bool {
@@ -612,9 +630,7 @@ fn dynamic_var(name: &str) -> Option<String> {
             })
         }
         "ZSH_SUBSHELL" => Some(SUBSHELL_LEVEL.load(Ordering::Relaxed).to_string()),
-        "ZSH_EXEPATH" => std::env::current_exe()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned()),
+        "ZSH_EXEPATH" => std::env::current_exe().ok().map(path_zstr),
         "LINENO" => Some(lineno().to_string()),
         // zsh's user and group ids.
         "UID" => Some(crate::sys::getuid().to_string()),
@@ -1394,30 +1410,8 @@ fn var_set_inner(name: &str, value: &str, export: bool) -> bool {
         }
         return true;
     }
-    // zsh: assigning UID, EUID, GID or EGID changes the process's ids.
-    if matches!(name, "UID" | "EUID" | "GID" | "EGID")
-        && with_shell(|s| s.param(name).is_none())
-        && !crate::exec::sh_emulation_pub()
-    {
-        let id = crate::arith::eval(value).unwrap_or(-1) as libc::uid_t;
-        let (r, what) = match name {
-            "UID" => (crate::sys::setuid(id), "user ID"),
-            "EUID" => (crate::sys::seteuid(id), "effective user ID"),
-            "GID" => (crate::sys::setgid(id), "group ID"),
-            _ => (crate::sys::setegid(id), "effective group ID"),
-        };
-        if r != 0 {
-            let e =
-                crate::exec::strerror(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
-            let mut c = e.chars();
-            let e = c
-                .next()
-                .map(|f| f.to_lowercase().chain(c).collect::<String>())
-                .unwrap_or_default();
-            shell_err(&format!("failed to change {}: {}", what, e));
-            return false;
-        }
-        return true;
+    if ID_NAMES.contains(&name) && with_shell(|s| s.param(name).is_none()) {
+        return change_id(name, value);
     }
     assign_warning(name, "scalar");
     // zsh's integer specials that start unset take their type when set.
@@ -2826,10 +2820,10 @@ fn hex_color(name: &str) -> Option<(u8, u8, u8)> {
 pub fn all_commands() -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     for dir in var_get("PATH").split(':').filter(|d| !d.is_empty()) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
+        if let Ok(entries) = std::fs::read_dir(os_path(dir)) {
             for e in entries.flatten() {
                 if is_executable(&e.path()) {
-                    names.insert(e.file_name().to_string_lossy().into_owned());
+                    names.insert(path_zstr(e.file_name()));
                 }
             }
         }
@@ -2839,8 +2833,8 @@ pub fn all_commands() -> Vec<String> {
 
 pub fn find_command(name: &str) -> Option<String> {
     if name.contains('/') {
-        let p = std::path::Path::new(name);
-        if p.is_file() && is_executable(p) {
+        let p = os_path(name);
+        if p.is_file() && is_executable(&p) {
             return Some(name.to_string());
         }
         return None;
@@ -2874,9 +2868,9 @@ pub fn find_command_in(name: &str, path: &str) -> Option<String> {
     }
     for dir in path.split(':') {
         let dir = if dir.is_empty() { "." } else { dir };
-        let p = std::path::Path::new(dir).join(name);
+        let p = os_path(dir).join(os_path(name));
         if p.is_file() && is_executable(&p) {
-            return Some(p.to_string_lossy().to_string());
+            return Some(path_zstr(p));
         }
     }
     None
@@ -3000,6 +2994,54 @@ pub fn builtin_err(name: &str, msg: &str) {
     crate::sys::err_line(&format!("{}{}", err_prefix(Some(name)), msg));
 }
 
+// Assigns one of ID_NAMES. Like zsh, a failed number ends the command,
+// and a failed or unknown USERNAME does not.
+fn change_id(name: &str, value: &str) -> bool {
+    let failed = |what: &str| {
+        let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        let e = crate::exec::strerror(e);
+        let mut c = e.chars();
+        let e = c
+            .next()
+            .map(|f| f.to_lowercase().chain(c).collect::<String>())
+            .unwrap_or_default();
+        shell_err(&format!("failed to change {}: {}", what, e));
+    };
+    if name == "USERNAME" {
+        let Ok(user) = std::ffi::CString::new(zstr_to_bytes(value)) else {
+            return true;
+        };
+        let pw = crate::sys::getpwnam(&user);
+        if let Some(pw) = pw.filter(|pw| pw.uid != crate::sys::getuid()) {
+            // Groups first: they can't be changed once the user has been.
+            crate::sys::initgroups(&user, pw.gid);
+            if crate::sys::setgid(pw.gid) != 0 {
+                failed("group ID");
+            } else if crate::sys::setuid(pw.uid) != 0 {
+                failed("user ID");
+            }
+        }
+        return true;
+    }
+    let id = match crate::arith::eval(value) {
+        Ok(n) => n as libc::uid_t,
+        Err(e) => {
+            shell_err(&e);
+            return false;
+        }
+    };
+    let (r, what) = match name {
+        "UID" => (crate::sys::setuid(id), "user ID"),
+        "EUID" => (crate::sys::seteuid(id), "effective user ID"),
+        "GID" => (crate::sys::setgid(id), "group ID"),
+        _ => (crate::sys::setegid(id), "effective group ID"),
+    };
+    if r != 0 {
+        failed(what);
+    }
+    r == 0
+}
+
 const RAW_BYTE_BASE: u32 = 0x10_FF00;
 
 /// Encodes a byte as a char, mapping raw high bytes (`0x80..=0xFF`) into
@@ -3022,6 +3064,45 @@ pub fn decode_raw_byte(c: char) -> Option<u8> {
         .then(|| (u - RAW_BYTE_BASE) as u8)
 }
 
+/// Appends a real character to a zstr. One of the few that stand for raw
+/// bytes there goes in as its own UTF-8 bytes, so it comes out unchanged.
+pub fn push_real_char(out: &mut String, c: char) {
+    if decode_raw_byte(c).is_some() {
+        let mut buf = [0u8; 4];
+        out.extend(c.encode_utf8(&mut buf).bytes().map(raw_byte_char));
+    } else {
+        out.push(c);
+    }
+}
+
+fn push_text(out: &mut String, s: &str) {
+    // Those characters all start with this byte.
+    if s.as_bytes().contains(&0xf4) {
+        s.chars().for_each(|c| push_real_char(out, c));
+    } else {
+        out.push_str(s);
+    }
+}
+
+/// The file name a zstr stands for. Every path given to the system must
+/// go through this (or `zstr_to_bytes`): a zstr's own bytes name another
+/// file when the name is not valid UTF-8.
+pub fn os_path(s: &str) -> std::borrow::Cow<'_, std::path::Path> {
+    use std::os::unix::ffi::OsStringExt;
+    if s.as_bytes().contains(&0xf4) {
+        let name = std::ffi::OsString::from_vec(zstr_to_bytes(s));
+        std::borrow::Cow::Owned(PathBuf::from(name))
+    } else {
+        std::borrow::Cow::Borrowed(std::path::Path::new(s))
+    }
+}
+
+/// A file name from the system as a zstr, keeping every byte.
+pub fn path_zstr(p: impl AsRef<std::ffi::OsStr>) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    bytes_to_zstr(p.as_ref().as_bytes())
+}
+
 /// Losslessly decodes bytes into a zstr, keeping valid UTF-8 intact and escaping
 /// invalid bytes (`0x80..=0xFF`) into `U+10FF80..=U+10FFFF`.
 pub fn bytes_to_zstr(bytes: &[u8]) -> String {
@@ -3030,13 +3111,14 @@ pub fn bytes_to_zstr(bytes: &[u8]) -> String {
     while i < bytes.len() {
         match std::str::from_utf8(&bytes[i..]) {
             Ok(s) => {
-                out.push_str(s);
+                push_text(&mut out, s);
                 break;
             }
             Err(e) => {
                 let valid = e.valid_up_to();
                 if valid > 0 {
-                    out.push_str(std::str::from_utf8(&bytes[i..i + valid]).unwrap_or_default());
+                    let s = std::str::from_utf8(&bytes[i..i + valid]).unwrap_or_default();
+                    push_text(&mut out, s);
                     i += valid;
                 }
                 let bad = e.error_len().unwrap_or(bytes.len() - i);

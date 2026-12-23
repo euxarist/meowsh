@@ -746,12 +746,12 @@ fn find_sourced(file: &str) -> Option<String> {
     }
     for dir in var_get("PATH").split(':') {
         let dir = if dir.is_empty() { "." } else { dir };
-        let p = std::path::Path::new(dir).join(file);
+        let p = crate::shell::os_path(dir).join(crate::shell::os_path(file));
         if p.is_file() {
-            return Some(p.to_string_lossy().into_owned());
+            return Some(crate::shell::path_zstr(p));
         }
     }
-    if std::path::Path::new(file).is_file() {
+    if crate::shell::os_path(file).is_file() {
         return Some(file.to_string());
     }
     None
@@ -763,7 +763,7 @@ pub fn source_file(path: &str, args: Option<&[String]>) -> i32 {
     let content = if compiled.is_some() {
         None
     } else {
-        let bytes = match std::fs::read(path) {
+        let bytes = match std::fs::read(crate::shell::os_path(path)) {
             Ok(b) => b,
             Err(e) => {
                 err_line(&format!(
@@ -811,7 +811,7 @@ fn builtin_source(words: &[String]) -> i32 {
         return usage(&words[0], "filename argument required");
     };
     let path = find_sourced(file)
-        .filter(|p| std::path::Path::new(p).exists() && !std::path::Path::new(p).is_dir());
+        .filter(|p| std::fs::metadata(crate::shell::os_path(p)).is_ok_and(|m| !m.is_dir()));
     let Some(path) = path else {
         builtin_err(&words[0], &format!("no such file or directory: {}", file));
         // POSIX_BUILTINS: `.` is special, and its failure ends a script.
@@ -1618,6 +1618,28 @@ fn read_split(chars: &[(char, bool)], ifs: &str, n: usize) -> Vec<String> {
     out
 }
 
+// Keeps a terminal from echoing until dropped, for `read -s`.
+struct EchoOff(Option<(i32, libc::termios)>);
+
+impl EchoOff {
+    fn new(fd: i32) -> Self {
+        let saved = crate::sys::tcgetattr(fd);
+        if let Some(mut quiet) = saved {
+            quiet.c_lflag &= !libc::ECHO;
+            crate::sys::tcsetattr(fd, libc::TCSANOW, &quiet);
+        }
+        EchoOff(saved.map(|t| (fd, t)))
+    }
+}
+
+impl Drop for EchoOff {
+    fn drop(&mut self) {
+        if let Some((fd, saved)) = self.0 {
+            crate::sys::tcsetattr(fd, libc::TCSANOW, &saved);
+        }
+    }
+}
+
 fn builtin_read(words: &[String]) -> i32 {
     let mut fd = 0;
     // -u or -p named where to read from.
@@ -1625,6 +1647,7 @@ fn builtin_read(words: &[String]) -> i32 {
     let mut keys: Option<usize> = None;
     let mut yes_no = false;
     let mut raw = false;
+    let mut silent = false;
     let mut prompt = None;
     let mut delim: Vec<u8> = vec![b'\n'];
     let mut from_stack = false;
@@ -1652,7 +1675,7 @@ fn builtin_read(words: &[String]) -> i32 {
             };
             match c {
                 'r' => raw = true,
-                's' => {}
+                's' => silent = true,
                 // The whole (possibly multibyte) character ends the input.
                 'd' => {
                     delim = take_arg()
@@ -1736,12 +1759,18 @@ fn builtin_read(words: &[String]) -> i32 {
             *first = n.to_string();
         }
     }
+    // `read '?prompt' [name ...]`: a prompt with no name of its own.
+    if prompt.is_some() && names[0].is_empty() {
+        names.remove(0);
+    }
     for n in &names {
         if !is_valid_name(n) {
             builtin_err("read", &format!("`{}': not a valid identifier", n));
             return 2;
         }
     }
+    // Off before the prompt shows, so nothing typed at it is seen.
+    let _echo = silent.then(|| EchoOff::new(fd));
     if let Some(p) = prompt {
         if crate::sys::isatty(0) {
             let _ = crate::sys::write_fd(2, p.as_bytes());
@@ -2112,13 +2141,11 @@ fn normalize_path(path: &str) -> String {
 }
 
 fn physical_cwd() -> Option<String> {
-    std::env::current_dir()
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned())
+    std::env::current_dir().ok().map(crate::shell::path_zstr)
 }
 
 fn chdir(path: &str) -> Result<(), i32> {
-    let c = std::ffi::CString::new(path).map_err(|_| libc::EINVAL)?;
+    let c = std::ffi::CString::new(crate::shell::zstr_to_bytes(path)).map_err(|_| libc::EINVAL)?;
     if crate::sys::chdir(&c) != 0 {
         return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
     }
@@ -2176,7 +2203,7 @@ fn has_symlink(path: &str) -> bool {
     path.split('/')
         .filter(|c| !c.is_empty() && *c != ".")
         .any(|c| {
-            cur.push(c);
+            cur.push(crate::shell::os_path(c));
             std::fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink())
         })
 }
@@ -2459,7 +2486,7 @@ fn cd_new_pwd(
             list.remove(k);
         }
     }
-    if std::path::Path::new(&new_pwd).is_dir() {
+    if crate::shell::os_path(&new_pwd).is_dir() {
         let _ = chdir(&new_pwd);
     }
     let old = var_get("PWD");
@@ -2892,7 +2919,7 @@ struct Whence {
 // Resolves symlinks for -s (final target) or -S (each step).
 fn whence_links(path: &str, steps: bool) -> String {
     let mut out = path.to_string();
-    let mut cur = std::path::PathBuf::from(path);
+    let mut cur = crate::shell::os_path(path).into_owned();
     let mut seen = std::collections::HashSet::new();
     while let Ok(target) = std::fs::read_link(&cur) {
         if !seen.insert(cur.clone()) {
@@ -2903,14 +2930,15 @@ fn whence_links(path: &str, steps: bool) -> String {
             .map(|p| p.join(next.file_name().unwrap_or_default()))
             .unwrap_or(next);
         if steps {
-            out.push_str(&format!(" -> {}", next.display()));
+            out.push_str(&format!(" -> {}", crate::shell::path_zstr(&next)));
         }
         cur = next;
     }
     if !steps {
-        if let Ok(real) = std::fs::canonicalize(path) {
-            if real.to_string_lossy() != path {
-                out.push_str(&format!(" -> {}", real.display()));
+        if let Ok(real) = std::fs::canonicalize(crate::shell::os_path(path)) {
+            let real = crate::shell::path_zstr(real);
+            if real != path {
+                out.push_str(&format!(" -> {}", real));
             }
         }
     }
@@ -2919,7 +2947,7 @@ fn whence_links(path: &str, steps: bool) -> String {
 
 fn path_matches(name: &str, all: bool) -> Vec<String> {
     if name.contains('/') {
-        let p = std::path::Path::new(name);
+        let p = crate::shell::os_path(name);
         return if p.is_file() {
             vec![name.to_string()]
         } else {
@@ -2929,9 +2957,10 @@ fn path_matches(name: &str, all: bool) -> Vec<String> {
     let mut found = Vec::new();
     for dir in var_get("PATH").split(':') {
         let dir = if dir.is_empty() { "." } else { dir };
-        let p = std::path::Path::new(dir).join(name);
-        if p.is_file() && crate::shell::find_command(&p.to_string_lossy()).is_some() {
-            found.push(p.to_string_lossy().into_owned());
+        let p =
+            crate::shell::path_zstr(crate::shell::os_path(dir).join(crate::shell::os_path(name)));
+        if crate::shell::find_command(&p).is_some() {
+            found.push(p);
             if !all {
                 break;
             }
@@ -4225,15 +4254,15 @@ fn run_fpath_function(words: &[String]) -> i32 {
 fn fpath_dir(name: &str) -> Option<String> {
     let fpath = with_shell(|s| s.array("fpath").cloned()).unwrap_or_default();
     fpath.iter().find_map(|d| {
-        let p = std::path::Path::new(d).join(name);
+        let p = crate::shell::os_path(d).join(crate::shell::os_path(name));
         p.is_file().then(|| {
-            let dir = std::path::Path::new(d);
+            let dir = crate::shell::os_path(d);
             let abs = if dir.is_absolute() {
                 dir.to_path_buf()
             } else {
                 std::env::current_dir().unwrap_or_default().join(dir)
             };
-            abs.to_string_lossy().into_owned()
+            crate::shell::path_zstr(abs)
         })
     })
 }
@@ -4451,16 +4480,20 @@ fn autoload_exec(dir: Option<&str>, default_too: bool, ksh_style: Option<bool>) 
 fn autoload_now(name: &str, dir: Option<&str>, fpath_too: bool) -> bool {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Some(d) = dir {
-        candidates.push(std::path::Path::new(d).join(name));
+        candidates.push(crate::shell::os_path(d).join(crate::shell::os_path(name)));
     }
     if fpath_too {
         let fpath = with_shell(|s| s.array("fpath").cloned()).unwrap_or_default();
-        candidates.extend(fpath.iter().map(|d| std::path::Path::new(d).join(name)));
+        candidates.extend(
+            fpath
+                .iter()
+                .map(|d| crate::shell::os_path(d).join(crate::shell::os_path(name))),
+        );
     }
     let Some((path, content)) = candidates.into_iter().find_map(|p| {
-        std::fs::read_to_string(&p)
+        std::fs::read(&p)
             .ok()
-            .map(|c| (p.to_string_lossy().into_owned(), c))
+            .map(|c| (crate::shell::path_zstr(&p), crate::shell::bytes_to_zstr(&c)))
     }) else {
         return false;
     };
@@ -4502,11 +4535,8 @@ fn autoload_now(name: &str, dir: Option<&str>, fpath_too: bool) -> bool {
     let origin = if path.starts_with('/') {
         path
     } else {
-        std::env::current_dir()
-            .unwrap_or_default()
-            .join(path.trim_start_matches("./"))
-            .to_string_lossy()
-            .into_owned()
+        let cwd = std::env::current_dir().unwrap_or_default();
+        crate::shell::path_zstr(cwd.join(crate::shell::os_path(path.trim_start_matches("./"))))
     };
     with_shell(|s| {
         s.functions.insert(

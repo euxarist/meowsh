@@ -261,7 +261,7 @@ pub fn output_file_subst(src: &str) -> Option<String> {
                 .unwrap_or_else(|| "/tmp".to_string());
             format!("{}/meowsh-eq", dir.trim_end_matches('/'))
         });
-    let mut buf = format!("{}XXXXXX", prefix).into_bytes();
+    let mut buf = crate::shell::zstr_to_bytes(&format!("{}XXXXXX", prefix));
     buf.push(0);
     let fd = crate::sys::mkstemp(&mut buf);
     if fd < 0 {
@@ -271,10 +271,10 @@ pub fn output_file_subst(src: &str) -> Option<String> {
         ));
         return None;
     }
-    let _ = crate::sys::write_fd(fd, out.as_bytes());
+    let _ = crate::sys::write_fd(fd, &crate::shell::zstr_to_bytes(&out));
     close(fd);
     buf.pop();
-    let path = String::from_utf8_lossy(&buf).into_owned();
+    let path = crate::shell::bytes_to_zstr(&buf);
     if let Ok(mut f) = EQ_FILES.lock() {
         f.push(path.clone());
     }
@@ -284,7 +284,7 @@ pub fn output_file_subst(src: &str) -> Option<String> {
 fn remove_eq_files() {
     if let Ok(mut f) = EQ_FILES.lock() {
         for p in f.drain(..) {
-            let _ = std::fs::remove_file(p);
+            let _ = std::fs::remove_file(crate::shell::os_path(&p));
         }
     }
 }
@@ -320,13 +320,10 @@ pub fn exec_external(words: &[String], env: &[(String, String)]) -> ! {
 pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, String)]) -> ! {
     crate::zle::release_suspend();
     let name = &words[0];
-    // `UID=n cmd` (and EUID, GID, EGID) runs the command with that id; if
+    // `UID=n cmd` (and the other ID_NAMES) runs the command with that id; if
     // it can't be changed, the command doesn't run.
     for (k, v) in env {
-        if matches!(k.as_str(), "UID" | "EUID" | "GID" | "EGID")
-            && !sh_emulation_pub()
-            && !crate::shell::var_set(k, v, false)
-        {
+        if crate::shell::ID_NAMES.contains(&k.as_str()) && !crate::shell::var_set(k, v, false) {
             exit_child(1);
         }
     }
@@ -337,13 +334,13 @@ pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, S
         && !name.starts_with('/')
         && !name.starts_with("./")
         && !name.starts_with("../")
-        && !std::path::Path::new(name).exists()
+        && !crate::shell::os_path(name).exists()
         && crate::options::is_set("pathdirs");
     let path = if path_dirs {
         var_get("PATH")
             .split(':')
             .map(|d| format!("{}/{}", if d.is_empty() { "." } else { d }, name))
-            .find(|p| std::path::Path::new(p).is_file())
+            .find(|p| crate::shell::os_path(p).is_file())
             .or_else(|| Some(name.clone()))
     } else if name.contains('/') {
         Some(name.clone())
@@ -403,6 +400,11 @@ pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, S
     let envp: Vec<CString> = env
         .iter()
         .filter(|(k, _)| !(env_argv0.is_some() && k == "ARGV0") && k != "_")
+        .chain(
+            crate::shell::inherited_ids()
+                .iter()
+                .filter(|(k, _)| env.iter().all(|(e, _)| e != k)),
+        )
         .map(|(k, v)| format!("{}={}", k, v))
         .chain([underscore])
         .filter_map(|kv| CString::new(crate::shell::zstr_to_bytes(&kv)).ok())
@@ -443,7 +445,7 @@ pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, S
     if e == libc::ENOEXEC {
         // No interpreter line: run the file as a shell script.
         if let Ok(exe) = std::env::current_exe() {
-            if let Some(c_exe) = to_c(&exe.to_string_lossy()) {
+            if let Some(c_exe) = to_c(&crate::shell::path_zstr(exe)) {
                 // `--` keeps a path starting with - or + from being read
                 // as options.
                 let dashdash = to_c("--");
@@ -468,7 +470,10 @@ pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, S
 fn shebang(path: &str) -> Option<(String, Option<String>)> {
     use std::io::Read;
     let mut buf = [0u8; 256];
-    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    let n = std::fs::File::open(crate::shell::os_path(path))
+        .ok()?
+        .read(&mut buf)
+        .ok()?;
     let head = std::str::from_utf8(&buf[..n]).ok()?;
     let line = head.strip_prefix("#!")?.lines().next()?.trim();
     let mut parts = line.splitn(2, [' ', '\t']);
@@ -2148,7 +2153,7 @@ fn rm_star_ok(raw: &[String]) -> bool {
 // zsh's checkrmall(): the query for deleting every file in `dir`.
 fn check_rm_all(dir: &str) -> bool {
     let dots = crate::options::is_set("globdots");
-    let count = std::fs::read_dir(dir)
+    let count = std::fs::read_dir(crate::shell::os_path(dir))
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter(|e| dots || !e.file_name().to_string_lossy().starts_with('.'))
@@ -2532,7 +2537,7 @@ fn run_command(
         && interactive()
         && with_shell(|s| s.named_opts.get("autocd").unwrap_or(false))
         && crate::shell::find_command(&name).is_none()
-        && std::path::Path::new(&name).is_dir()
+        && crate::shell::os_path(&name).is_dir()
     {
         return crate::builtins::run("cd", &["cd".to_string(), name]);
     }
@@ -2563,7 +2568,7 @@ fn run_command(
         if let Some(p) = ["/bin", "/usr/bin", "/sbin", "/usr/sbin"]
             .iter()
             .map(|d| format!("{}/{}", d, words[0]))
-            .find(|p| std::path::Path::new(p).is_file())
+            .find(|p| crate::shell::os_path(p).is_file())
         {
             let name = words[0].clone();
             words[0] = p;

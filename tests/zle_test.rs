@@ -439,3 +439,46 @@ fn suspend_key_is_back_when_a_command_runs() {
     let out = on_terminal(rc, "\r\0\r\0check\r");
     assert!(out.contains("[B=yes]"), "output: {:?}", out);
 }
+
+// The undo that takes the editor back to the line being typed has no
+// change of its own to apply.
+#[test]
+fn undo_after_moving_through_history_keeps_the_shell() {
+    for keys in ["abc\x1b[A\x1f", "abc\x1b[Ax\x1b[B\x18\x15"] {
+        let out = on_terminal(REPORT, &format!("echo old\r\0{}\0\x18", keys));
+        assert!(!out.contains("panicked"), "output: {:?}", out);
+        assert!(out.contains("[B="), "output: {:?}", out);
+    }
+}
+
+// `\eP` is bound, and also starts a terminal's reply. Once the reply is
+// thrown away, Ctrl-C has nothing left of it to find.
+#[test]
+fn interrupt_after_a_terminal_reply_keeps_the_shell() {
+    let rc = format!("{}bindkey -v '\\e[?' vi-cmd-mode\nbindkey -e\n", REPORT);
+    let out = on_terminal(&rc, "\x1bP>|term(1)\x1b\\\0\x03\0ok\x18");
+    assert!(!out.contains("panicked"), "output: {:?}", out);
+    assert!(out.contains("[B=ok C=2]"), "output: {:?}", out);
+    let rc = format!("{}bindkey '\\e[' beep\n", REPORT);
+    let out = on_terminal(&rc, "\x1b[?62;4c\0\x03\0ok\x18");
+    assert!(!out.contains("panicked"), "output: {:?}", out);
+    assert!(out.contains("[B=ok C=2]"), "output: {:?}", out);
+}
+
+#[test]
+fn read_s_hides_what_is_typed() {
+    let rc = "show() { print -r -- \"[B=${#1} ${${(M)${(f)\"$(stty -a)\"}:#* echo *}:+on}]\" }\n";
+    for read in [
+        "read -s v",
+        "read -s 'v?Password: '",
+        "read -rs '?Password: '; v=$REPLY",
+    ] {
+        let out = on_terminal(rc, &format!("{}; show $v\r\0hunter2\r", read));
+        assert!(!out.contains("hunter2"), "{}: {:?}", read, out);
+        assert!(out.contains("[B=7 on]"), "{}: {:?}", read, out);
+    }
+    // Interrupted, it still turns the echo back on.
+    let out = on_terminal(rc, "read -s v\r\0hun\x03\0show abc\r");
+    assert!(!out.contains("hun"), "output: {:?}", out);
+    assert!(out.contains("[B=3 on]"), "output: {:?}", out);
+}

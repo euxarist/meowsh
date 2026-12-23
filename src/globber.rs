@@ -5,6 +5,7 @@
 //! Patterns arrive with quoted characters backslash-escaped.
 
 use crate::pattern::Pattern;
+use crate::shell::{os_path, path_zstr};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -731,11 +732,8 @@ fn join(dir: &str, name: &str) -> String {
 
 fn list_dir(dir: &str) -> Vec<String> {
     let path = if dir.is_empty() { "." } else { dir };
-    let mut names: Vec<String> = match fs::read_dir(path) {
-        Ok(rd) => rd
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect(),
+    let mut names: Vec<String> = match fs::read_dir(os_path(path)) {
+        Ok(rd) => rd.flatten().map(|e| path_zstr(e.file_name())).collect(),
         Err(_) => Vec::new(),
     };
     names.sort();
@@ -767,7 +765,7 @@ fn walk_dirs(dir: &str, dots: bool, out: &mut Vec<String>) {
             continue;
         }
         let p = join(dir, &name);
-        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+        if fs::symlink_metadata(os_path(&p)).is_ok_and(|m| m.is_dir()) {
             walk_dirs(&p, dots, out);
         }
     }
@@ -807,9 +805,9 @@ fn sort_matches(out: &mut Vec<String>, q: &Quals) {
         Some((key, rev)) => {
             match key {
                 'm' => out.sort_by_key(|p| {
-                    std::cmp::Reverse(fs::metadata(p).map(|m| m.mtime()).unwrap_or(0))
+                    std::cmp::Reverse(fs::metadata(os_path(p)).map(|m| m.mtime()).unwrap_or(0))
                 }),
-                'L' => out.sort_by_key(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0)),
+                'L' => out.sort_by_key(|p| fs::metadata(os_path(p)).map(|m| m.len()).unwrap_or(0)),
                 _ => sort_names(out, q.numsort),
             }
             if rev {
@@ -887,7 +885,7 @@ pub fn glob(pattern: &str, quals: Option<&Quals>) -> Vec<String> {
                 }
                 if pat.matches(&name) {
                     let p = join(dir, &name);
-                    if k == last || fs::metadata(&p).is_ok_and(|m| m.is_dir()) {
+                    if k == last || fs::metadata(os_path(&p)).is_ok_and(|m| m.is_dir()) {
                         next.push((p, true));
                     }
                 }
@@ -900,8 +898,8 @@ pub fn glob(pattern: &str, quals: Option<&Quals>) -> Vec<String> {
         .into_iter()
         .filter(|(p, from_readdir)| {
             !p.is_empty()
-                && (*from_readdir || fs::symlink_metadata(p).is_ok())
-                && (!trailing_slash || fs::metadata(p).is_ok_and(|m| m.is_dir()))
+                && (*from_readdir || fs::symlink_metadata(os_path(p)).is_ok())
+                && (!trailing_slash || fs::metadata(os_path(p)).is_ok_and(|m| m.is_dir()))
         })
         .map(|(p, _)| p)
         .collect();
@@ -923,7 +921,7 @@ pub fn glob(pattern: &str, quals: Option<&Quals>) -> Vec<String> {
         out.retain(|p| {
             q.clauses
                 .iter()
-                .any(|clause| clause.iter().all(|t| passes(Path::new(p), t)))
+                .any(|clause| clause.iter().all(|t| passes(&os_path(p), t)))
         });
     }
     append_slash(&mut out);

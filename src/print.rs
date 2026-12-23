@@ -172,7 +172,10 @@ fn getkeystring(s: &str, how: Keys) -> (String, bool) {
                 None => out.push_str("\\x"),
             },
             'u' | 'U' => match digits(&mut i, 16, if c == 'u' { 4 } else { 8 }) {
-                Some(v) => out.push(char::from_u32(v).unwrap_or('\u{fffd}')),
+                Some(v) => {
+                    let c = char::from_u32(v).unwrap_or('\u{fffd}');
+                    crate::shell::push_real_char(&mut out, c);
+                }
                 None => {
                     out.push('\\');
                     out.push(c);

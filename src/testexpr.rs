@@ -70,7 +70,7 @@ fn access(path: &str, mode: i32) -> bool {
 }
 
 fn unary(op: &str, arg: &str) -> TResult {
-    let meta = || std::fs::metadata(arg);
+    let meta = || std::fs::metadata(crate::shell::os_path(arg));
     Ok(match op {
         "-n" => !arg.is_empty(),
         "-z" => arg.is_empty(),
@@ -85,7 +85,7 @@ fn unary(op: &str, arg: &str) -> TResult {
             .unwrap_or(false),
         "-p" => meta().map(|m| m.file_type().is_fifo()).unwrap_or(false),
         "-S" => meta().map(|m| m.file_type().is_socket()).unwrap_or(false),
-        "-h" | "-L" => std::fs::symlink_metadata(arg)
+        "-h" | "-L" => std::fs::symlink_metadata(crate::shell::os_path(arg))
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false),
         "-s" => meta().map(|m| m.len() > 0).unwrap_or(false),
@@ -300,10 +300,10 @@ fn binary(a: &str, op: &str, b: &str) -> TResult {
         "-gt" => int(a)? > int(b)?,
         "-ge" => int(a)? >= int(b)?,
         "-nt" | "-ot" => {
-            let ma = std::fs::metadata(a)
+            let ma = std::fs::metadata(crate::shell::os_path(a))
                 .ok()
                 .map(|m| (m.mtime(), m.mtime_nsec()));
-            let mb = std::fs::metadata(b)
+            let mb = std::fs::metadata(crate::shell::os_path(b))
                 .ok()
                 .map(|m| (m.mtime(), m.mtime_nsec()));
             match (ma, mb) {
@@ -320,7 +320,10 @@ fn binary(a: &str, op: &str, b: &str) -> TResult {
                 _ => false,
             }
         }
-        "-ef" => match (std::fs::metadata(a), std::fs::metadata(b)) {
+        "-ef" => match (
+            std::fs::metadata(crate::shell::os_path(a)),
+            std::fs::metadata(crate::shell::os_path(b)),
+        ) {
             (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
             _ => false,
         },

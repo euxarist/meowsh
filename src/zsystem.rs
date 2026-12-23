@@ -516,7 +516,7 @@ pub fn builtin_sysread(words: &[String]) -> i32 {
                     continue;
                 }
                 if let Some(v) = outvar {
-                    setsparam(v, &String::from_utf8_lossy(&inbuf[off..off + count]));
+                    setsparam(v, &crate::shell::bytes_to_zstr(&inbuf[off..off + count]));
                 }
                 if let Some(c) = countvar {
                     setiparam(c, count as i64);
@@ -532,7 +532,7 @@ pub fn builtin_sysread(words: &[String]) -> i32 {
     // Set even when nothing was read.
     setsparam(
         outvar.unwrap_or("REPLY"),
-        &String::from_utf8_lossy(&inbuf[..count]),
+        &crate::shell::bytes_to_zstr(&inbuf[..count]),
     );
     if count > 0 {
         0
@@ -672,7 +672,7 @@ pub fn builtin_sysopen(words: &[String]) -> i32 {
     }
 
     let path = &args[0];
-    let fd = match CString::new(path.as_str()) {
+    let fd = match CString::new(crate::shell::zstr_to_bytes(path)) {
         Ok(c) => crate::sys::open(&c, flags, perms),
         Err(_) => {
             ERRNO.store(libc::ENOENT, Ordering::SeqCst);
@@ -924,7 +924,7 @@ fn bin_zsystem_flock(nam: &str, args: &[String]) -> i32 {
             libc::O_RDWR
         };
     // A name with a NUL cannot exist.
-    let opened = match CString::new(file) {
+    let opened = match CString::new(crate::shell::zstr_to_bytes(file)) {
         Ok(c) => match crate::sys::open(&c, flags, 0) {
             -1 => Err(errno()),
             fd => Ok(fd),

@@ -421,7 +421,13 @@ impl Zle {
             } else {
                 self.ucur = prev;
             }
-            if !(last_change >= 0 || self.changes[self.ucur].flags & CH_PREV != 0) {
+            // A step that only went to another history line leaves `ucur`
+            // where it was, which may be the end of the list.
+            let more = self
+                .changes
+                .get(self.ucur)
+                .is_some_and(|c| c.flags & CH_PREV != 0);
+            if last_change < 0 && !more {
                 break;
             }
         }

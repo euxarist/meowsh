@@ -163,8 +163,8 @@ fn assoc(it: impl Iterator<Item = (String, String)>) -> Value {
 fn user_dirs() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for pw in crate::sys::passwd_entries() {
-        let name = String::from_utf8_lossy(&pw.name.unwrap_or_default()).into_owned();
-        let dir = String::from_utf8_lossy(&pw.dir.unwrap_or_default()).into_owned();
+        let name = crate::shell::bytes_to_zstr(&pw.name.unwrap_or_default());
+        let dir = crate::shell::bytes_to_zstr(&pw.dir.unwrap_or_default());
         out.push((name, dir));
     }
     out

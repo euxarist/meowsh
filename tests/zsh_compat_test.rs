@@ -2427,3 +2427,109 @@ fn functions_parameter_as_a_whole_compat() {
         "2 2 2 1 2\nf g\n\tprint 1 \tprint 2\nf=\tprint 1\ng=\tprint 2\nf g \tprint 2\n1\n3 1\n"
     );
 }
+
+// A name that is not valid UTF-8 must reach the system byte for byte.
+// macOS has no such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn file_names_that_are_not_utf8_compat() {
+    let (code, out, err) = sh(r#"
+export LC_ALL=C.UTF-8; cd $HOME; f=$'r\xff'
+print precious >$f; [[ -e $f ]] || print new >$f
+print 1 "$(<$f)" "$(cat $f)" "$(cat r*)"
+print twin >$'r\ufffd'; for g in r*; do cat $g; done
+mkdir $'d\xfe'; cd $'d\xfe' && print -r 2 ${(q)PWD:t}; print 'v=sourced' >$'s\xff'
+. ./$'s\xff'; print 3 $v; cd ..
+print -l **/s*(N.) | od -An -c | tr -d ' '
+[[ -f $f && -d $'d\xfe' && $f -ef $f && ! -e $'r\xfe' ]] && test -s $f && print 4 ok
+print 'print 5 fn' >$'d\xfe'/fun; fpath=($HOME/$'d\xfe'); autoload fun; fun
+print '#!/bin/sh\necho 6 ran' >$'d\xfe'/$'c\xff'; chmod +x $'d\xfe'/$'c\xff'
+PATH=$HOME/$'d\xfe':$PATH; $'c\xff'
+ln -s $f lnk; print -r 7 ${(q)${:-lnk}:A:t} ${(q)${:-lnk}:P:t}
+print -n 'a\xffb' >raw; zmodload zsh/system; sysread v <raw; print -r 8 ${(q)v}
+print -r 9 ${(q)${ cat raw }}
+print 10 "$(cat =(cat raw) | od -An -tx1)"
+rm r* && a=(*(N)) && print -r 11 ${(q)a}
+"#);
+    assert_eq!(
+        out,
+        "1 precious precious precious\ntwin\nprecious\n2 d$'\\376'\n3 sourced\n\
+         d376/s377\\n\n4 ok\n5 fn\n6 ran\n7 r$'\\377' r$'\\377'\n8 a$'\\377'b\n\
+         9 a$'\\377'b\n10  61 ff 62\n11 d$'\\376' lnk\n",
+        "stderr: {}",
+        err
+    );
+    assert_eq!(code, 0);
+}
+
+// The last few code points stand for raw bytes inside the shell; given
+// by a script they are still themselves.
+#[test]
+fn highest_code_points_are_not_raw_bytes_compat() {
+    let (_, out, err) = sh(r#"
+for c in $'\xf4\x8f\xbf\xbf' $'\U10ffff' "$(print '\U10ffff')" ${(#):-0x10ffff}; do
+  print -rn -- $c | od -An -tx1
+done
+"#);
+    assert_eq!(out, " f4 8f bf bf\n".repeat(4), "stderr: {}", err);
+}
+
+// Who the shell runs as is never taken from the environment, and a
+// failed change of user is an error, not a new variable.
+#[test]
+fn user_and_group_parameters_are_the_process_ids_compat() {
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_meowsh"))
+            .env("HOME", "/nonexistent")
+            .envs(["UID", "EUID", "GID", "EGID", "USERNAME"].map(|k| (k, "4242")))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run meowsh");
+        (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let ids =
+        "[ $UID.$EUID.$GID.$EGID.$USERNAME = $(id -ru).$(id -u).$(id -rg).$(id -g).$(id -run) ] \
+               && echo same; env | grep -c '=4242$'";
+    assert_eq!(run(&["-fc", ids]).0, "same\n5\n");
+    assert_eq!(run(&["--emulate", "sh", "-fc", ids]).0, "same\n5\n");
+    if unsafe { libc::getuid() } == 0 {
+        return;
+    }
+    for set in [
+        "UID=0",
+        "export UID=0",
+        "typeset -i UID=0",
+        "local UID=0",
+        "UID+=1",
+    ] {
+        for mode in ["zsh", "sh"] {
+            let script = format!("f() {{ {}; }}; f; echo reached", set);
+            let (out, err) = run(&["--emulate", mode, "-fc", &script]);
+            assert!(
+                err.contains("failed to change user ID"),
+                "{} {}: {}",
+                mode,
+                set,
+                err
+            );
+            assert_eq!(out, "", "{} {}", mode, set);
+        }
+    }
+    for set in [
+        "USERNAME=root",
+        "export USERNAME=root",
+        "USERNAME=root /bin/echo",
+    ] {
+        let (_, err) = run(&["-fc", set]);
+        assert!(
+            err.contains("failed to change group ID"),
+            "{}: {}",
+            set,
+            err
+        );
+    }
+}

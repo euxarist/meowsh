@@ -1052,9 +1052,9 @@ pub fn do_ambiguous(z: &mut Zle) -> i32 {
 pub fn ztat(nam: &str, ls: bool) -> std::io::Result<std::fs::Metadata> {
     let st = |p: &str| {
         if ls {
-            std::fs::symlink_metadata(p)
+            std::fs::symlink_metadata(crate::shell::os_path(p))
         } else {
-            std::fs::metadata(p)
+            std::fs::metadata(crate::shell::os_path(p))
         }
     };
     match st(nam) {

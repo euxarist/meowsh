@@ -569,6 +569,12 @@ pub fn setegid(id: u32) -> i32 {
     unsafe { libc::setegid(id) }
 }
 
+/// Sets the supplementary groups to those of user `name`, and `gid`.
+pub fn initgroups(name: &CStr, gid: u32) -> i32 {
+    // SAFETY: name is NUL-terminated. The group is an int on macOS.
+    unsafe { libc::initgroups(name.as_ptr(), gid as _) }
+}
+
 /// A password database entry. `name` and `dir` are None where the entry
 /// has a null pointer.
 pub struct Passwd {

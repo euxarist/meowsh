@@ -3,10 +3,9 @@ use meowsh::exec::{exit_shell, flow, run_string, set_flow, strerror};
 use meowsh::jobs::TTY_FD;
 use meowsh::lineedit::{run_fd, run_interactive, run_script};
 use meowsh::options::{self, Emulation};
-use meowsh::shell::{shell_init, with_shell};
+use meowsh::shell::{os_path, shell_init, with_shell};
 use meowsh::types::Flow;
 use std::env;
-use std::path::Path;
 use std::sync::atomic::Ordering;
 
 #[derive(Debug, Default, PartialEq)]
@@ -329,7 +328,7 @@ fn real_main() {
                 .split(':')
                 .filter(|d| !d.is_empty())
                 .map(|d| format!("{}/{}", d, path))
-                .find(|p| std::path::Path::new(p).is_file())
+                .find(|p| os_path(p).is_file())
                 .map_or(Err(e), |p| open_script(&p))
         });
         match opened {
@@ -370,7 +369,7 @@ fn real_main() {
 // Opens a script on a descriptor >= 10 so the script's own redirections
 // of low descriptors cannot disturb reading it.
 fn open_script(path: &str) -> Result<i32, i32> {
-    let c = std::ffi::CString::new(path).map_err(|_| libc::EINVAL)?;
+    let c = std::ffi::CString::new(meowsh::shell::zstr_to_bytes(path)).map_err(|_| libc::EINVAL)?;
     let errno = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
     let fd = meowsh::sys::open(&c, libc::O_RDONLY | libc::O_CLOEXEC, 0);
     if fd < 0 {
@@ -428,7 +427,7 @@ fn source_startup_files(login: bool, interactive: bool) {
     };
     // zsh order: .zshenv always, .zprofile for login shells, .zshrc for
     // interactive shells, .zlogin for interactive login shells.
-    source_startup(&Path::new(&env_dir).join(".zshenv").to_string_lossy());
+    source_startup(&format!("{}/.zshenv", env_dir));
     // NO_RCS set by .zshenv skips the rest.
     if !options::is_set("rcs") {
         return;
@@ -436,20 +435,19 @@ fn source_startup_files(login: bool, interactive: bool) {
     let Some(d) = dir() else {
         return;
     };
-    let home_path = Path::new(&d);
     if login {
-        source_startup(&home_path.join(".zprofile").to_string_lossy());
+        source_startup(&format!("{}/.zprofile", d));
     }
     if interactive {
-        source_startup(&home_path.join(".zshrc").to_string_lossy());
+        source_startup(&format!("{}/.zshrc", d));
     }
     if login && interactive {
-        source_startup(&home_path.join(".zlogin").to_string_lossy());
+        source_startup(&format!("{}/.zlogin", d));
     }
 }
 
 fn source_startup(path: &str) {
-    if !Path::new(path).is_file() {
+    if !os_path(path).is_file() {
         return;
     }
     source_file(path, None);

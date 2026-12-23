@@ -783,8 +783,24 @@ fn typeset_single(
         );
         return false;
     }
-    if existing.is_none() && subscript.is_none() && !crate::exec::sh_emulation_pub() {
+    let id = crate::shell::ID_NAMES.contains(&base_name);
+    if existing.is_none() && subscript.is_none() && (id || !crate::exec::sh_emulation_pub()) {
         if let Some(done) = special_typeset(cmd, base_name, on, off, ops, level) {
+            // `export UID=n` changes the user as `UID=n` does.
+            if let (true, true, DeclArg::Assign { append, value, .. }) = (done, id, asg) {
+                let Some(v) = value else {
+                    return true;
+                };
+                let v = match (append, base_name) {
+                    (false, _) => v.clone(),
+                    (true, "USERNAME") => crate::shell::var_get(base_name) + v,
+                    (true, _) => format!("{}+({})", crate::shell::var_get(base_name), v),
+                };
+                if !crate::shell::var_set(base_name, &v, false) {
+                    crate::exec::abort_command(1);
+                    return false;
+                }
+            }
             return done;
         }
     }
