@@ -2129,8 +2129,21 @@ fn zstat_formats_times_with_zsh_extensions_compat() {
 
 #[test]
 fn zstat_raw_and_string_forms_compat() {
+    use std::os::unix::fs::PermissionsExt;
+    // A directory of known mode: that of / differs between systems.
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (st, out, err) = sh(&format!(
+        "zmodload -F zsh/stat b:zstat; d='{}'; \
+         zstat -r +mode $d; zstat -s +mode $d; zstat -or +mode $d; zstat -o +mode $d",
+        dir.path().display()
+    ));
+    assert_eq!(st, 0, "out={:?} err={:?}", out, err);
+    assert_eq!(
+        out,
+        "16877 (drwxr-xr-x)\ndrwxr-xr-x\n040755 (drwxr-xr-x)\n040755\n"
+    );
     let (st, out, err) = sh("zmodload -F zsh/stat b:zstat; \
-         zstat -r +mode /; zstat -s +mode /; zstat -or +mode /; zstat -o +mode /; \
          zstat -s +uid /; zstat -r +uid /; \
          [[ $(zstat -F %Y +mtime /) = <2000-9999> ]] && print year; \
          [[ $(zstat -rF %Y +mtime /) = <->' ('<2000-9999>')' ]] && print both; \
@@ -2140,7 +2153,7 @@ fn zstat_raw_and_string_forms_compat() {
     assert_eq!(st, 0, "out={:?} err={:?}", out, err);
     assert_eq!(
         out,
-        "16877 (drwxr-xr-x)\ndrwxr-xr-x\n040755 (drwxr-xr-x)\n040755\nroot\n0 (root)\n\
+        "root\n0 (root)\n\
          year\nboth\ngmt\n1\n/ N\n1\n"
     );
 }
