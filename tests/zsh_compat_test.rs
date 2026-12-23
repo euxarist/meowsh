@@ -2471,7 +2471,9 @@ for c in $'\xf4\x8f\xbf\xbf' $'\U10ffff' "$(print '\U10ffff')" ${(#):-0x10ffff};
   print -rn -- $c | od -An -tx1
 done
 "#);
-    assert_eq!(out, " f4 8f bf bf\n".repeat(4), "stderr: {}", err);
+    // od pads its columns differently on macOS.
+    let bytes: Vec<&str> = out.split_whitespace().collect();
+    assert_eq!(bytes, ["f4", "8f", "bf", "bf"].repeat(4), "stderr: {}", err);
 }
 
 // Who the shell runs as is never taken from the environment, and a
