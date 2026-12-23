@@ -2,7 +2,7 @@
 //! runs the shell non-interactively with a deadline, so a regression that
 //! hangs fails instead of stalling the suite.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -13,6 +13,14 @@ struct Out {
     signal: Option<i32>,
     stdout: String,
     stderr: String,
+}
+
+fn read_in_background(mut from: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = from.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
 }
 
 fn run_mode(emulate_sh: bool, args: &[&str], stdin: &str, cwd: Option<&std::path::Path>) -> Out {
@@ -39,6 +47,10 @@ fn run_mode(emulate_sh: bool, args: &[&str], stdin: &str, cwd: Option<&std::path
     let writer = std::thread::spawn(move || {
         let _ = input.write_all(&data);
     });
+    // Read while the shell runs: a pipe can hold as little as a page, and a
+    // shell blocked on a full one never exits.
+    let stdout = read_in_background(child.stdout.take().unwrap());
+    let stderr = read_in_background(child.stderr.take().unwrap());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if child.try_wait().expect("try_wait").is_some() {
@@ -50,14 +62,14 @@ fn run_mode(emulate_sh: bool, args: &[&str], stdin: &str, cwd: Option<&std::path
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let output = child.wait_with_output().expect("wait meowsh");
+    let status = child.wait().expect("wait meowsh");
     let _ = writer.join();
     use std::os::unix::process::ExitStatusExt;
     Out {
-        status: output.status.code(),
-        signal: output.status.signal(),
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        status: status.code(),
+        signal: status.signal(),
+        stdout: stdout.join().expect("read stdout"),
+        stderr: stderr.join().expect("read stderr"),
     }
 }
 
