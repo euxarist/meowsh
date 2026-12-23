@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use tempfile::TempDir;
 
 // Starts an interactive meowsh using ZLE with `zshrc`, types `input`
-// and returns everything it wrote.
+// and returns everything it wrote. A NUL in `input` is a short pause.
 fn on_terminal(zshrc: &str, input: &str) -> String {
     on_terminal_env(zshrc, input, &[])
 }
@@ -12,6 +12,7 @@ fn on_terminal(zshrc: &str, input: &str) -> String {
 fn on_terminal_env(zshrc: &str, input: &str, env: &[(&str, &std::path::Path)]) -> String {
     use std::io::{Read, Write};
     use std::os::fd::FromRawFd;
+    use std::os::unix::process::CommandExt;
     let home = TempDir::new().unwrap();
     std::fs::write(
         home.path().join(".zshrc"),
@@ -36,7 +37,16 @@ fn on_terminal_env(zshrc: &str, input: &str, env: &[(&str, &std::path::Path)]) -
     };
     assert_eq!(ok, 0, "openpty");
     let tty = |fd: i32| unsafe { Stdio::from_raw_fd(libc::dup(fd)) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_meowsh"))
+    let mut shell = Command::new(env!("CARGO_BIN_EXE_meowsh"));
+    // The terminal's own session, so its keys send signals.
+    unsafe {
+        shell.pre_exec(|| {
+            libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+            Ok(())
+        });
+    }
+    let mut child = shell
         .env("HOME", home.path())
         .env("TERM", "xterm")
         .envs(env.iter().map(|(k, v)| (*k, v.as_os_str())))
@@ -72,7 +82,12 @@ fn on_terminal_env(zshrc: &str, input: &str, env: &[(&str, &std::path::Path)]) -
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
     drain(&mut m, &mut out);
-    m.write_all(input.as_bytes()).unwrap();
+    for (i, part) in input.split('\0').enumerate() {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        m.write_all(part.as_bytes()).unwrap();
+    }
     let sent = std::time::Instant::now();
     while sent.elapsed() < std::time::Duration::from_secs(5) {
         drain(&mut m, &mut out);
@@ -382,4 +397,41 @@ bindkey '^A' show
         + "⭐x".len()..];
     let back = after.chars().take_while(|&c| c == '\x08').count();
     assert_eq!(back, 3, "output: {:?}", out);
+}
+
+// No command runs after a blank line, so a ^Z typed before the next
+// prompt is input: were it a suspend signal, the terminal would also
+// throw away everything typed with it.
+#[test]
+fn suspend_key_typed_after_a_blank_line_is_kept() {
+    let rc = "precmd() { sleep 0.5 }\n\
+              show() { print -r \"[B=$BUFFER]\"; BUFFER=; zle accept-line }\n\
+              zle -N show\nbindkey '^Zz' show\n";
+    let out = on_terminal(rc, "\r\0ab\x1az");
+    assert!(out.contains("[B=ab]"), "output: {:?}", out);
+}
+
+// Nor can builtins be suspended.
+#[test]
+fn suspend_key_typed_while_builtins_run_is_kept() {
+    let rc = "busy() { float end=$((SECONDS + 0.5)); while (( SECONDS < end )) { : } }\n\
+              typeset -F SECONDS\n\
+              show() { print -r \"[B=$BUFFER]\"; BUFFER=; zle accept-line }\n\
+              zle -N show\nbindkey '^Zz' show\n";
+    let out = on_terminal(rc, "busy\r\0ab\x1az");
+    assert!(out.contains("[B=ab]"), "output: {:?}", out);
+}
+
+#[test]
+fn suspend_key_still_stops_a_program() {
+    let rc = "check() { print -r -- \"[B=${(j:,:)${(@)${(@v)jobstates}%%:*}}]\" }\n";
+    let out = on_terminal(rc, "sleep 30\r\0\x1a\0check\r");
+    assert!(out.contains("[B=suspended]"), "output: {:?}", out);
+}
+
+#[test]
+fn suspend_key_is_back_when_a_command_runs() {
+    let rc = "check() { print -r -- \"[B=${${(M)${(f)\"$(stty -a)\"}:#*susp = ^Z*}:+yes}]\" }\n";
+    let out = on_terminal(rc, "\r\0\r\0check\r");
+    assert!(out.contains("[B=yes]"), "output: {:?}", out);
 }

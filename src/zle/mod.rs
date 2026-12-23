@@ -1098,8 +1098,63 @@ fn exit_pending() -> bool {
     matches!(crate::exec::flow(), crate::types::Flow::Exit(_))
 }
 
+thread_local! {
+    // The terminal's suspend character while hold_suspend() has it off.
+    static HELD_SUSPEND: Cell<Option<libc::cc_t>> = const { Cell::new(None) };
+    // Whether starting a process ends that: not after a blank line, where
+    // only prompt hooks run.
+    static HELD_UNTIL_FORK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `t` with the suspend character off, for the time from an accepted line
+/// to the first process it starts, or to the next prompt. The shell itself
+/// is never suspended, so a ^Z typed ahead is input for the editor: as a
+/// signal it would also make the terminal discard everything else typed
+/// ahead.
+fn hold_suspend(mut t: libc::termios, blank: bool) -> libc::termios {
+    HELD_UNTIL_FORK.with(|h| h.set(!blank));
+    HELD_SUSPEND.with(|h| h.set(Some(t.c_cc[libc::VSUSP])));
+    t.c_cc[libc::VSUSP] = libc::_POSIX_VDISABLE as libc::cc_t;
+    t
+}
+
+// Puts a held suspend character back in `t`, unless it was set meanwhile.
+fn unhold_suspend(t: &mut libc::termios) -> bool {
+    let vdisable = libc::_POSIX_VDISABLE as libc::cc_t;
+    match HELD_SUSPEND.with(|h| h.take()) {
+        Some(c) if t.c_cc[libc::VSUSP] == vdisable => {
+            t.c_cc[libc::VSUSP] = c;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Gives the terminal its suspend character back before a process starts
+/// that ^Z should stop.
+pub fn release_suspend_for_job() {
+    if HELD_UNTIL_FORK.with(|h| h.get()) {
+        release_suspend();
+    }
+}
+
+/// Gives the terminal its suspend character back when something other
+/// than the line editor is to read from it.
+pub fn release_suspend() {
+    if HELD_SUSPEND.with(|h| h.get()).is_none() || crate::shell::with_shell(|s| s.in_subshell) {
+        return;
+    }
+    let fd = refresh::tty_fd();
+    if let Some(mut t) = crate::sys::tcgetattr(fd) {
+        if unhold_suspend(&mut t) {
+            restore_term(fd, &t);
+        }
+    }
+}
+
 fn set_raw(fd: i32) -> Option<libc::termios> {
     let mut t = crate::sys::tcgetattr(fd)?;
+    unhold_suspend(&mut t);
     let saved = t;
     EOFCHAR.with(|e| e.set(t.c_cc[libc::VEOF] as i32));
     let vdisable = libc::_POSIX_VDISABLE as libc::cc_t;
@@ -1232,7 +1287,14 @@ pub fn zleread(
     z.trash();
     if let Some(t) = z.saved_termios.take() {
         term_guard.saved = None;
-        restore_term(fd, &t);
+        let accepted = z.done && !z.eofsent && !z.errflag && !exit_pending();
+        let command = matches!(context, ZLCON_LINE_START | ZLCON_LINE_CONT);
+        if accepted && command {
+            let blank = context == ZLCON_LINE_START && z.line.iter().all(|c| c.is_whitespace());
+            restore_term(fd, &hold_suspend(t, blank));
+        } else {
+            restore_term(fd, &t);
+        }
     }
     drop(term_guard);
     PENDING_INPUT.with(|p| p.replace(std::mem::take(&mut z.unget)));

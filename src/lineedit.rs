@@ -158,6 +158,7 @@ fn run_zle() -> i32 {
                 primary_prompt()
             };
             if !crate::options::is_set("zle") {
+                crate::zle::release_suspend();
                 let _ = crate::sys::write_fd(2, prompt.as_bytes());
                 wait_input_notify(0);
                 return match plain.read_line() {

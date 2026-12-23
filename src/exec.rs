@@ -172,6 +172,7 @@ pub enum ForkKind {
 pub fn fork_process(kind: ForkKind) -> i32 {
     let _ = std::io::stdout().flush();
     let jc = with_shell(|s| s.job_control);
+    crate::zle::release_suspend_for_job();
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         err_line(&format!("meowsh: fork: {}", strerror(last_errno())));
@@ -293,6 +294,7 @@ pub fn exit_shell(status: i32) -> ! {
         exit_child(status);
     }
     remove_eq_files();
+    crate::zle::release_suspend();
     with_shell(|s| s.flow = Flow::None);
     if interactive() {
         crate::builtins::run_hooks("zshexit", &[]);
@@ -316,6 +318,7 @@ pub fn exec_external(words: &[String], env: &[(String, String)]) -> ! {
 /// Like `exec_external`, with `argv0` (when given) as the new program's
 /// argument zero instead of the command name.
 pub fn exec_external_as(words: &[String], argv0: Option<&str>, env: &[(String, String)]) -> ! {
+    crate::zle::release_suspend();
     let name = &words[0];
     // `UID=n cmd` (and EUID, GID, EGID) runs the command with that id; if
     // it can't be changed, the command doesn't run.
