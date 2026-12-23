@@ -145,6 +145,29 @@ fn echo_of_a_million_plain_characters_completes() {
 }
 
 #[test]
+fn printf_huge_field_width_is_capped_instead_of_aborting() {
+    // The string conversions (%s, %b, %q, %c) padded without the cap
+    // the numeric conversions already had: printf "%*s" 2000000000 x
+    // asked the allocator for 4 GB and aborted when it refused. The
+    // width now clamps to 1,000,000 for those conversions too, so the
+    // output is the capped padding plus the argument.
+    for script in [
+        "printf \"%*s\" 2000000000 x | wc -c",
+        "printf \"%2000000000s\" x | wc -c",
+        "printf \"%-*b\" 2000000000 x | wc -c",
+    ] {
+        let o = zsh(script);
+        assert_eq!(o.signal, None, "script: {} stderr: {}", script, o.stderr);
+        // wc pads its count with leading spaces on some systems
+        // (macOS), so compare the trimmed count.
+        assert_eq!(o.stdout.trim(), "1000000", "script: {}", script);
+    }
+    // Ordinary widths are untouched.
+    let o = zsh("printf '[%5s][%-5s]' ab cd");
+    assert_eq!(o.stdout, "[   ab][cd   ]", "stderr: {}", o.stderr);
+}
+
+#[test]
 fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
     let o = sh("zmodload zsh/net/socket; zsocket -s garbage; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);

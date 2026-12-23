@@ -551,8 +551,17 @@ fn math_int(s: &str, ret: &mut i32) -> i64 {
     }
 }
 
+/// The widest field printf will build in memory. The numeric
+/// conversions have always clamped to this (see c_format), but the
+/// string conversions (%s, %b, %q, %c) padded without a cap:
+/// `printf "%*s" 2000000000 x` asked the allocator for 4 GB and
+/// aborted when it refused, where zsh streams the full width out.
+/// Padding past the cap is not added; the argument still prints.
+const MAX_FIELD_WIDTH: i64 = 1_000_000;
+
 fn pad(s: &str, width: i64, left: bool, out: &mut String) {
     let len = s.chars().count() as i64;
+    let width = width.clamp(-MAX_FIELD_WIDTH, MAX_FIELD_WIDTH);
     let w = width.abs();
     let left = left || width < 0;
     if !left && len < w {
@@ -584,8 +593,8 @@ fn c_format(flags: &str, width: i64, prec: i64, conv: char, v: CArg) -> String {
     let Ok(cspec) = std::ffi::CString::new(spec) else {
         return String::new();
     };
-    let w = width.clamp(-1_000_000, 1_000_000) as libc::c_int;
-    let p = prec.clamp(-1, 1_000_000) as libc::c_int;
+    let w = width.clamp(-MAX_FIELD_WIDTH, MAX_FIELD_WIDTH) as libc::c_int;
+    let p = prec.clamp(-1, MAX_FIELD_WIDTH) as libc::c_int;
     let call = |buf: *mut libc::c_char, len: usize| -> i32 {
         // SAFETY: the format has exactly one conversion whose argument
         // types are passed below, after the `*` width (and precision).
