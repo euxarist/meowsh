@@ -83,8 +83,12 @@ fn on_terminal_env(zshrc: &str, input: &str, env: &[(&str, &std::path::Path)]) -
     std::thread::sleep(std::time::Duration::from_millis(100));
     drain(&mut m, &mut out);
     for (i, part) in input.split('\0').enumerate() {
-        if i > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(200));
+        // Output is read meanwhile: on macOS the shell waits for that
+        // before it changes the terminal's modes.
+        let pause = std::time::Instant::now();
+        while i > 0 && pause.elapsed() < std::time::Duration::from_millis(400) {
+            drain(&mut m, &mut out);
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         m.write_all(part.as_bytes()).unwrap();
     }
@@ -404,7 +408,7 @@ bindkey '^A' show
 // throw away everything typed with it.
 #[test]
 fn suspend_key_typed_after_a_blank_line_is_kept() {
-    let rc = "precmd() { sleep 0.5 }\n\
+    let rc = "precmd() { sleep 1 }\n\
               show() { print -r \"[B=$BUFFER]\"; BUFFER=; zle accept-line }\n\
               zle -N show\nbindkey '^Zz' show\n";
     let out = on_terminal(rc, "\r\0ab\x1az");
@@ -414,7 +418,7 @@ fn suspend_key_typed_after_a_blank_line_is_kept() {
 // Nor can builtins be suspended.
 #[test]
 fn suspend_key_typed_while_builtins_run_is_kept() {
-    let rc = "busy() { float end=$((SECONDS + 0.5)); while (( SECONDS < end )) { : } }\n\
+    let rc = "busy() { float end=$((SECONDS + 1)); while (( SECONDS < end )) { : } }\n\
               typeset -F SECONDS\n\
               show() { print -r \"[B=$BUFFER]\"; BUFFER=; zle accept-line }\n\
               zle -N show\nbindkey '^Zz' show\n";

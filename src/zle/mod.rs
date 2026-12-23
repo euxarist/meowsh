@@ -1147,7 +1147,9 @@ pub fn release_suspend() {
     let fd = refresh::tty_fd();
     if let Some(mut t) = crate::sys::tcgetattr(fd) {
         if unhold_suspend(&mut t) {
-            restore_term(fd, &t);
+            // At once: waiting for output to drain would only leave ^Z
+            // off for longer.
+            crate::sys::tcsetattr(fd, libc::TCSANOW, &t);
         }
     }
 }
