@@ -102,7 +102,16 @@ fn on_terminal_env(zshrc: &str, input: &str, env: &[(&str, &std::path::Path)]) -
     }
     drain(&mut m, &mut out);
     let _ = child.kill();
-    let _ = child.wait();
+    // On macOS even a killed shell stays until its last output is read.
+    let killed = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(
+            killed.elapsed() < std::time::Duration::from_secs(10),
+            "the killed shell did not exit"
+        );
+        drain(&mut m, &mut out);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     drain(&mut m, &mut out);
     String::from_utf8_lossy(&out).into_owned()
 }
