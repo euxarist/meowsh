@@ -512,15 +512,9 @@ enum Target {
     Close,
 }
 
-// zsh's wording: the system message, lowercased, then the file.
+// zsh's wording: the system message, then the file.
 pub fn file_error(path: &str, errno: i32) -> String {
-    let msg = strerror(errno);
-    let mut c = msg.chars();
-    let msg = match c.next() {
-        Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
-        None => msg,
-    };
-    format!("{}: {}", msg, path)
+    format!("{}: {}", strerror(errno), path)
 }
 
 fn open_file(path: &str, flags: i32) -> Result<i32, String> {
@@ -585,11 +579,7 @@ fn open_redir(r: &Redir) -> Result<Target, Option<String>> {
             match target.parse::<i32>() {
                 Ok(n) if n >= 0 => {
                     if !crate::sys::fd_is_open(n) {
-                        return Err(Some(format!(
-                            "{}: {}",
-                            n,
-                            strerror(libc::EBADF).to_lowercase()
-                        )));
+                        return Err(Some(format!("{}: {}", n, strerror(libc::EBADF))));
                     }
                     Ok(Target::Dup(n))
                 }
@@ -620,10 +610,10 @@ fn open_redir(r: &Redir) -> Result<Target, Option<String>> {
                         // then judge the opened file. zsh restores the
                         // exclusive create's EEXIST on failure, so a
                         // dangling symlink or a read-only file still
-                        // reports "file exists", not the second open's
+                        // reports "File exists", not the second open's
                         // errno.
                         let Ok(fd) = open_file(&target, libc::O_WRONLY) else {
-                            return Err(Some(format!("file exists: {}", target)));
+                            return Err(Some(file_error(&target, libc::EEXIST)));
                         };
                         use std::os::fd::FromRawFd;
                         let f =
@@ -637,7 +627,7 @@ fn open_redir(r: &Redir) -> Result<Target, Option<String>> {
                             }
                             _ => {
                                 crate::sys::close(fd);
-                                Err(Some(format!("file exists: {}", target)))
+                                Err(Some(file_error(&target, libc::EEXIST)))
                             }
                         }
                     }
@@ -776,13 +766,12 @@ pub fn apply_redirs(redirs: &[Redir], save: bool) -> Result<SavedFds, RedirError
         // `>&n` must name a descriptor open before this command, so it is
         // looked up before saving: a saved copy may take that number.
         let dup = matches!(r.op, RedirOp::DupIn | RedirOp::DupOut);
-        let early =
-            dup.then(|| match open_redir(r) {
-                Ok(Target::Dup(n)) if saved.iter().any(|&(_, copy)| copy == n) => Err(Some(
-                    format!("{}: {}", n, strerror(libc::EBADF).to_lowercase()),
-                )),
-                t => t,
-            });
+        let early = dup.then(|| match open_redir(r) {
+            Ok(Target::Dup(n)) if saved.iter().any(|&(_, copy)| copy == n) => {
+                Err(Some(format!("{}: {}", n, strerror(libc::EBADF))))
+            }
+            t => t,
+        });
         if save && !saved.iter().any(|&(f, _)| f == fd) {
             saved.push((fd, dup_high(fd)));
         }

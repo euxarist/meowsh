@@ -3000,11 +3000,6 @@ fn change_id(name: &str, value: &str) -> bool {
     let failed = |what: &str| {
         let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
         let e = crate::exec::strerror(e);
-        let mut c = e.chars();
-        let e = c
-            .next()
-            .map(|f| f.to_lowercase().chain(c).collect::<String>())
-            .unwrap_or_default();
         shell_err(&format!("failed to change {}: {}", what, e));
     };
     if name == "USERNAME" {

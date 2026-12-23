@@ -425,11 +425,12 @@ fn print_main(name: &str, ops: &Ops, mut args: Vec<String>, printf: bool) -> i32
             // worth a word, as in zsh; closed for good (`exec >&-`) zsh
             // reports it but keeps the status.
             if !crate::exec::STDOUT_CLOSED_FOR_CMD.load(std::sync::atomic::Ordering::Relaxed) {
-                crate::shell::shell_err("write error: bad file descriptor");
+                crate::shell::shell_err("write error: Bad file descriptor");
             }
             ret
         }
         Err(e) => {
+            let e = crate::exec::strerror(e.raw_os_error().unwrap_or(0));
             builtin_err(name, &format!("write error: {}", e));
             1
         }

@@ -211,20 +211,12 @@ fn save_errno() -> i32 {
     e
 }
 
-// zsh's %e: the system message with its first letter lowercased.
+// zsh's %e: the system message.
 pub(crate) fn errmsg(e: i32) -> String {
     if e == libc::EINTR {
         return "interrupt".to_string();
     }
-    let msg = crate::exec::strerror(e);
-    if e == libc::EIO {
-        return msg;
-    }
-    let mut c = msg.chars();
-    match c.next() {
-        Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
-        None => msg,
-    }
+    crate::exec::strerror(e)
 }
 
 // zsh retries EINTR unless errflag, retflag, breaks or contflag is set;

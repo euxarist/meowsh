@@ -535,12 +535,11 @@ fn parse_quals_items(chars: &[(char, bool)]) -> Result<Quals, String> {
                     if let Ok(n) = name.parse::<u32>() {
                         n
                     } else {
-                        let cstr =
-                            std::ffi::CString::new(name).map_err(|_| "unknown user".to_string())?;
-                        let Some(pw) = crate::sys::getpwnam(&cstr) else {
-                            return Err("unknown user".to_string());
-                        };
-                        pw.uid
+                        std::ffi::CString::new(crate::shell::zstr_to_bytes(&name))
+                            .ok()
+                            .and_then(|c| crate::sys::getpwnam(&c))
+                            .ok_or_else(|| format!("unknown user name: {}", name))?
+                            .uid
                     }
                 };
                 Test::Uid(uid)
@@ -562,12 +561,10 @@ fn parse_quals_items(chars: &[(char, bool)]) -> Result<Quals, String> {
                     if let Ok(n) = name.parse::<u32>() {
                         n
                     } else {
-                        let cstr = std::ffi::CString::new(name)
-                            .map_err(|_| "unknown group".to_string())?;
-                        let Some(gid) = crate::sys::group_gid(&cstr) else {
-                            return Err("unknown group".to_string());
-                        };
-                        gid
+                        std::ffi::CString::new(crate::shell::zstr_to_bytes(&name))
+                            .ok()
+                            .and_then(|c| crate::sys::group_gid(&c))
+                            .ok_or_else(|| format!("unknown group name: {}", name))?
                     }
                 };
                 Test::Gid(gid)

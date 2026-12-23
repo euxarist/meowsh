@@ -182,7 +182,7 @@ fn test_redirection_failure_aborts_command() {
         run_script(r#"echo should_not_run > /definitely/missing/meowsh/out; echo "status=$?""#);
     assert_eq!(status, 0);
     assert_eq!(stdout.trim(), "status=1");
-    assert!(stderr.contains("no such file or directory: /definitely/missing/meowsh/out"));
+    assert!(stderr.contains("No such file or directory: /definitely/missing/meowsh/out"));
     assert!(!stdout.contains("should_not_run"));
 }
 
@@ -197,7 +197,7 @@ fn test_redirection_restores_originally_closed_fd() {
     let (status, stdout, stderr) = run_script(&script);
     assert_eq!(status, 0);
     assert_eq!(stdout.trim(), "status=1");
-    assert!(stderr.contains("99: bad file descriptor"), "{}", stderr);
+    assert!(stderr.contains("99: Bad file descriptor"), "{}", stderr);
     assert_eq!(fs::read_to_string(out_path).unwrap(), "");
 }
 
@@ -1423,7 +1423,7 @@ fn dup_to_a_closed_descriptor_fails_even_when_its_number_is_reused() {
     // 10, which used to make `>&10` look open.
     let (_, stdout, stderr) = run_script("x=10; print gone >&$x; echo $?");
     assert_eq!(stdout, "1\n");
-    assert!(stderr.contains("10: bad file descriptor"), "{}", stderr);
+    assert!(stderr.contains("10: Bad file descriptor"), "{}", stderr);
 }
 
 #[test]
@@ -1451,7 +1451,7 @@ fn writing_to_a_stdout_closed_by_exec_is_reported() {
     assert!(!stderr.contains("write error"), "{}", stderr);
     let (_, _, stderr) = run_script("(exec >&-; print loud)");
     assert!(
-        stderr.contains("write error: bad file descriptor"),
+        stderr.contains("write error: Bad file descriptor"),
         "{}",
         stderr
     );
@@ -1569,7 +1569,7 @@ fn cd_s_refuses_symbolic_links_and_chaselinks_survives_a_rename() {
         "cd {d}; cd -s link; echo $?; setopt chaselinks; cd foo; mv ../foo ../bar; cd .; print ${{PWD:t}}"
     ));
     assert_eq!(stdout, "1\nbar\n");
-    assert!(stderr.contains("not a directory: link"), "{}", stderr);
+    assert!(stderr.contains("Not a directory: link"), "{}", stderr);
 }
 
 #[test]

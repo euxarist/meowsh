@@ -339,7 +339,7 @@ fn real_main() {
                 if e == libc::ENOENT {
                     eprintln!("{}: can't open input file: {}", argv0, path);
                 } else {
-                    eprintln!("{}: {}: {}", argv0, path, strerror(e).to_lowercase());
+                    eprintln!("{}: {}: {}", argv0, path, strerror(e));
                 }
                 exit_shell(if e == libc::ENOENT { 127 } else { 126 });
             }

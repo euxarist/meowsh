@@ -1082,8 +1082,8 @@ fn zsh_files_builtins_load_on_request() {
     );
     assert!(
         out.stderr
-            .contains("zf_mkdir:7: cannot make directory `a': file exists")
-            && out.stderr.contains("zf_rm:11: a: is a directory")
+            .contains("zf_mkdir:7: cannot make directory `a': File exists")
+            && out.stderr.contains("zf_rm:11: a: Is a directory")
             && out.stderr.contains("zf_rm:13: bad option: -x"),
         "stderr: {}",
         out.stderr
@@ -1131,7 +1131,7 @@ fn zsocket_connects_two_descriptors_of_the_shell() {
             .contains("zsocket:9: 0 is an invalid argument to -d")
             && out
                 .stderr
-                .contains("zsocket:9: connection failed: no such file or directory")
+                .contains("zsocket:9: connection failed: No such file or directory")
             && out
                 .stderr
                 .contains("zsocket:9: file descriptor 1 is in use by the shell"),
@@ -1311,7 +1311,7 @@ fn noclobber_still_refuses_and_clobber_empty_still_allows() {
     );
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
     assert!(
-        o.stderr.contains("file exists: dangle"),
+        o.stderr.contains("File exists: dangle"),
         "stderr: {}",
         o.stderr
     );

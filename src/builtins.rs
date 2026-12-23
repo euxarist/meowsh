@@ -813,7 +813,7 @@ fn builtin_source(words: &[String]) -> i32 {
     let path = find_sourced(file)
         .filter(|p| std::fs::metadata(crate::shell::os_path(p)).is_ok_and(|m| !m.is_dir()));
     let Some(path) = path else {
-        builtin_err(&words[0], &format!("no such file or directory: {}", file));
+        builtin_err(&words[0], &crate::exec::file_error(file, libc::ENOENT));
         // POSIX_BUILTINS: `.` is special, and its failure ends a script.
         if crate::options::is_set("posixbuiltins") && !with_shell(|s| s.interactive) {
             with_shell(|s| s.flow = Flow::Exit(1));
@@ -2444,7 +2444,7 @@ fn cd_family(words: &[String], kind: CdKind) -> i32 {
     };
     // -s: a path through a symbolic link is refused.
     if nolinks && has_symlink(&dest) {
-        builtin_err(cmd, &format!("not a directory: {}", dest));
+        builtin_err(cmd, &crate::exec::file_error(&dest, libc::ENOTDIR));
         return 1;
     }
     let Some(newdir) = cd_do_chdir(cmd, &dest, physical, &mut printdir) else {
@@ -3500,10 +3500,7 @@ fn builtin_kill(words: &[String]) -> i32 {
                     for pid in pids {
                         if crate::sys::kill(pid, sig) != 0 {
                             let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-                            builtin_err(
-                                "kill",
-                                &format!("kill {} failed: {}", spec, strerror(e).to_lowercase()),
-                            );
+                            builtin_err("kill", &format!("kill {} failed: {}", spec, strerror(e)));
                             ret += 1;
                         }
                     }
@@ -3530,10 +3527,7 @@ fn builtin_kill(words: &[String]) -> i32 {
         };
         if crate::sys::kill(pid, sig) != 0 {
             let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            builtin_err(
-                "kill",
-                &format!("kill {} failed: {}", spec, strerror(e).to_lowercase()),
-            );
+            builtin_err("kill", &format!("kill {} failed: {}", spec, strerror(e)));
             ret += 1;
         }
     }
@@ -3875,10 +3869,7 @@ fn set_limit(name: &str, res: usize, hard: bool, soft: bool, val: u64) -> bool {
     }
     if crate::sys::setrlimit(entry.4, &lim) != 0 {
         let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        builtin_err(
-            name,
-            &format!("setrlimit failed: {}", strerror(e).to_lowercase()),
-        );
+        builtin_err(name, &format!("setrlimit failed: {}", strerror(e)));
         return false;
     }
     true
@@ -4721,6 +4712,36 @@ pub fn run_hooks(hook: &str, args: &[String]) {
     restore();
 }
 
+fn lock_failed(file: &str, errno: i32, then: &str) {
+    crate::shell::shell_err(&format!(
+        "locking failed for {}: {}{}",
+        file,
+        strerror(errno),
+        then
+    ));
+}
+
+// The entries of history file `file`, read while other shells are locked
+// out. None if there is nothing to read or another shell keeps the lock.
+fn read_history_file(file: &str) -> Option<Vec<crate::history::TimedEntry>> {
+    if std::fs::metadata(crate::shell::os_path(file)).map_or(true, |m| m.len() == 0) {
+        return None;
+    }
+    let _lock = match crate::history::lock_file(file) {
+        Ok(l) => l,
+        Err(crate::history::LockError::Held(e)) => {
+            lock_failed(file, e, "");
+            return None;
+        }
+        // Such as a directory the user can't write to.
+        Err(crate::history::LockError::Failed(e)) => {
+            lock_failed(file, e, ": reading anyway");
+            None
+        }
+    };
+    crate::history::read_zsh_file_timed(file).ok()
+}
+
 // fc -l [-n] [-r] [-d|-f|-E|-i|-t fmt] [first [last]]: lists history.
 // Other forms (editing, -p/-P/-R/-W/-A history files) are accepted and
 // do nothing.
@@ -4805,7 +4826,7 @@ fn builtin_fc(words: &[String]) -> i32 {
         set_history(Vec::new());
         if let Some(f) = range.first() {
             crate::shell::var_set("HISTFILE", f, false);
-            if let Ok(h) = crate::history::read_zsh_file_timed(f) {
+            if let Some(h) = read_history_file(f) {
                 set_history(h);
             }
         }
@@ -4840,7 +4861,7 @@ fn builtin_fc(words: &[String]) -> i32 {
         };
         if read {
             if !push {
-                if let Ok(h) = crate::history::read_zsh_file_timed(&file) {
+                if let Some(h) = read_history_file(&file) {
                     let mut cur = history();
                     cur.extend(h);
                     set_history(cur);
@@ -4853,6 +4874,13 @@ fn builtin_fc(words: &[String]) -> i32 {
         if crate::shell::with_err_ctx(|e| e.interactive) && current_in_history() {
             entries.pop();
         }
+        let _lock = match crate::history::lock_file(&file) {
+            Ok(l) => l,
+            Err(e) => {
+                lock_failed(&file, e.errno(), "");
+                return 1;
+            }
+        };
         if crate::history::write_zsh_file_timed(&file, &entries, append).is_err() {
             builtin_err("fc", &format!("can't write history file {}", file));
             return 1;

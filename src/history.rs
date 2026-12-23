@@ -418,6 +418,82 @@ fn open_locked(path: &str) -> std::io::Result<std::fs::File> {
     Ok(f)
 }
 
+/// Why a history file could not be locked, with the system's error.
+pub enum LockError {
+    /// Another shell holds the lock.
+    Held(i32),
+    /// The lock can't be made at all.
+    Failed(i32),
+}
+
+impl LockError {
+    pub fn errno(&self) -> i32 {
+        match *self {
+            LockError::Held(e) | LockError::Failed(e) => e,
+        }
+    }
+}
+
+/// zsh's lock on a history file, `<file>.LOCK`, removed when dropped.
+pub struct FileLock(std::path::PathBuf);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+// How old a lock must be before its shell is taken to have died.
+const STALE_LOCK_SECS: i64 = 10;
+
+/// Locks history file `path` the way zsh does, so the two can share one.
+/// Waits for another shell to finish, and removes a lock left behind.
+/// None under HIST_FCNTL_LOCK, which asks for no lock file.
+pub fn lock_file(path: &str) -> Result<Option<FileLock>, LockError> {
+    use std::os::unix::fs::MetadataExt;
+    if crate::options::is_set("histfcntllock") {
+        return Ok(None);
+    }
+    let name = format!("{}.LOCK", path);
+    let lock = crate::shell::os_path(&name).into_owned();
+    let owner = format!(
+        "/pid-{}/host-{}",
+        std::process::id(),
+        crate::shell::var_get("HOST")
+    );
+    let failed = |e: std::io::Error| LockError::Failed(e.raw_os_error().unwrap_or(0));
+    let mut longest_ms = 64;
+    loop {
+        match std::os::unix::fs::symlink(crate::shell::os_path(&owner), &lock) {
+            Ok(()) => return Ok(Some(FileLock(lock))),
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
+            Err(e) => return Err(failed(e)),
+        }
+        let made = match std::fs::symlink_metadata(&lock) {
+            Ok(m) => m.mtime(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(failed(e)),
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let age = now - made;
+        if age < -STALE_LOCK_SECS {
+            return Err(LockError::Held(libc::EEXIST));
+        }
+        if age >= STALE_LOCK_SECS {
+            match std::fs::remove_file(&lock) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+                _ => continue,
+            }
+        }
+        // A random wait, so that shells ending together don't collide.
+        let ms = 1 + u64::from(crate::sys::random_u32()) % longest_ms;
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        longest_ms = (longest_ms * 2).min(1000);
+    }
+}
+
 /// Appends `entry` to meowsh's history file with the time it started and
 /// an elapsed time of 0, so the line is on disk before the command runs.
 pub fn append_timed(path: &str, entry: &str, start: u64) -> std::io::Result<Appended> {

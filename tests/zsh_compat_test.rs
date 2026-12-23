@@ -580,7 +580,7 @@ fn errors_name_their_context_and_line() {
     assert_eq!(
         err,
         "(eval):1: command not found: nosuchcmd-xyz\nf:2: command not found: nosuchcmd-abc\n\
-         (anon):cd: no such file or directory: /nonexistent-dir-xyz\n\
+         (anon):cd: No such file or directory: /nonexistent-dir-xyz\n\
          meowsh:8: bad math expression: operand expected at `,4 '\n"
     );
 }
@@ -2540,6 +2540,46 @@ fn user_and_group_parameters_are_the_process_ids_compat() {
             err.contains("failed to change group ID"),
             "{}: {}",
             set,
+            err
+        );
+    }
+}
+
+// The lock is zsh's own, so the two shells can share a history file.
+#[test]
+fn history_files_are_locked_as_zsh_does_compat() {
+    let (_, out, err) = sh(r#"
+cd $HOME; print 'echo old' >hist
+touch -t 200001010000 hist.LOCK; fc -R hist
+[[ -e hist.LOCK || -L hist.LOCK ]] || print 1 stale lock removed by -R
+touch -t 200001010000 hist.LOCK; fc -W hist
+[[ -e hist.LOCK || -L hist.LOCK ]] || print 2 stale lock removed by -W
+touch hist.LOCK; (sleep 0.3; rm hist.LOCK) & fc -A hist; [[ -e hist.LOCK ]] || print 3 waited
+touch -t 203801010000 hist.LOCK; cp hist before
+fc -R hist; fc -W hist; cmp hist before && [[ -e hist.LOCK ]] && print 4 left alone
+setopt histfcntllock; fc -R hist && print 5 no lock file
+"#);
+    assert_eq!(
+        out,
+        "1 stale lock removed by -R\n2 stale lock removed by -W\n3 waited\n4 left alone\n5 no lock file\n",
+        "stderr: {}",
+        err
+    );
+    assert_eq!(
+        err.matches("locking failed for hist: File exists").count(),
+        2,
+        "stderr: {}",
+        err
+    );
+}
+
+#[test]
+fn unknown_owners_are_named_compat() {
+    for (qualifier, what) in [("u", "user"), ("g", "group")] {
+        let (_, _, err) = sh(&format!("print *({}:notareal12345:)", qualifier));
+        assert!(
+            err.contains(&format!("unknown {} name: notareal12345", what)),
+            "stderr: {}",
             err
         );
     }

@@ -319,14 +319,8 @@ pub fn builtin_zstat(words: &[String]) -> i32 {
             }
         };
         if rc != 0 {
-            // zsh's wording: the system message, lowercased.
             let e = std::io::Error::last_os_error();
             let msg = crate::exec::strerror(e.raw_os_error().unwrap_or(0));
-            let mut c = msg.chars();
-            let msg = match c.next() {
-                Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
-                None => msg,
-            };
             builtin_err(cmd, &format!("{}: {}", target, msg));
             // Printing goes on to the next file; an array is not set.
             if use_fd.is_some() || arr_name.is_some() {
