@@ -2623,12 +2623,12 @@ fn builtin_echo(words: &[String]) -> i32 {
             text.push(' ');
         }
         if escapes {
-            if let Some(cut) = a.find("\\c") {
-                text.push_str(&crate::expand::decode_escapes(&a[..cut]));
+            let (decoded, cut) = crate::expand::echo_escapes(a);
+            text.push_str(&decoded);
+            if cut {
                 newline = false;
                 break;
             }
-            text.push_str(&crate::expand::decode_escapes(a));
         } else {
             text.push_str(a);
         }
