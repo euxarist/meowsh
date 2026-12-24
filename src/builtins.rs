@@ -1005,6 +1005,11 @@ fn builtin_unset(words: &[String]) -> i32 {
             status = 1;
             continue;
         }
+        if a == "HISTCMD" && with_shell(|s| s.param("HISTCMD").is_none()) {
+            crate::shell::shell_err("read-only variable: HISTCMD");
+            status = 1;
+            continue;
+        }
         if !a.is_empty() && a.chars().all(|c| c.is_ascii_digit()) {
             if let Ok(n) = a.parse::<usize>() {
                 if n > 0 {
@@ -2653,6 +2658,12 @@ fn builtin_history() -> i32 {
             .clone();
         (lines, times)
     });
+    if lines.is_empty() {
+        // zsh: history is fc, and fc asked for an event that does
+        // not exist is an error, as the fc builtin already reports.
+        builtin_err("fc", "no such event: 1");
+        return 1;
+    }
     let mut text = String::new();
     for (i, line) in lines.iter().enumerate() {
         // The timestamp column is fixed width, blank where the entry's

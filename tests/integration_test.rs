@@ -527,9 +527,14 @@ fn test_glob_no_match() {
 
 #[test]
 fn test_history_limit() {
+    // Entries are pushed with print -s, the way a script can add
+    // them: commands run from -c do not enter the history list (zsh
+    // answers the same script's history with "fc: no such event: 1"),
+    // so the old echo-driven version listed nothing and its checks
+    // passed vacuously on the echo output itself.
     let mut script = String::new();
     for i in 0..2000 {
-        script.push_str(&format!("echo cmd{}\n", i));
+        script.push_str(&format!("print -s cmd{}\n", i));
     }
     script.push_str("history\n");
 

@@ -3429,7 +3429,7 @@ fn computed_special_type(name: &str) -> Option<String> {
         "RANDOM" | "SECONDS" | "UID" | "EUID" | "GID" | "EGID" | "COLUMNS" | "LINES" => {
             "integer-special".to_string()
         }
-        "ZSH_SUBSHELL" | "LINENO" => "integer-readonly-special".to_string(),
+        "ZSH_SUBSHELL" | "LINENO" | "HISTCMD" => "integer-readonly-special".to_string(),
         "ZSH_EXEPATH" => "scalar-readonly-special".to_string(),
         "USERNAME" => "scalar-special".to_string(),
         "EPOCHSECONDS" if module(name) => format!("integer-readonly{}-hideval-special", hide),

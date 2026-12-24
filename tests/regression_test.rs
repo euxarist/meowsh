@@ -145,6 +145,54 @@ fn echo_of_a_million_plain_characters_completes() {
 }
 
 #[test]
+fn history_on_an_empty_list_errors_like_fc() {
+    // history printed nothing and returned 0 on an empty history;
+    // zsh errors "fc: no such event: 1" with status 1, as meowsh's
+    // own fc already did.
+    let o = zsh("history");
+    assert_eq!(o.status, Some(1), "stdout: {}", o.stdout);
+    assert!(
+        o.stderr.contains("no such event: 1"),
+        "stderr: {}",
+        o.stderr
+    );
+    // With entries it lists them and succeeds.
+    let o = zsh("print -s one; history");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert!(o.stdout.contains("one"), "stdout: {}", o.stdout);
+}
+
+#[test]
+fn histcmd_counts_history_events() {
+    // $HISTCMD was not implemented and read empty; zsh gives the
+    // current history event number, the count of history entries.
+    let o = zsh("echo $HISTCMD; print -s one; print -s two; echo $HISTCMD");
+    assert_eq!(o.stdout, "0\n2\n", "stderr: {}", o.stderr);
+    // It is read-only, as zsh's ROVAR_INTPM declares it: the type
+    // says so, and assigning to it or unsetting it is an error.
+    let o = zsh("echo ${(t)HISTCMD}");
+    assert_eq!(
+        o.stdout, "integer-readonly-special\n",
+        "stderr: {}",
+        o.stderr
+    );
+    let o = zsh("HISTCMD=5; print reached");
+    assert_eq!(o.stdout, "");
+    assert!(
+        o.stderr.contains("read-only variable: HISTCMD"),
+        "stderr: {}",
+        o.stderr
+    );
+    let o = zsh("unset HISTCMD; echo rc=$?");
+    assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("read-only variable: HISTCMD"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
 fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
     let o = sh("zmodload zsh/net/socket; zsocket -s garbage; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
