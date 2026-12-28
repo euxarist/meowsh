@@ -65,6 +65,8 @@ fn spec(cmd: &str) -> (&'static str, &'static str) {
         "float" => ("EFHLRZghlprtux", "E"),
         "local" => ("AEFHLPRTUZahilnprtux", ""),
         "private" => ("AEFHLPRTUZahilnprtux", ""),
+        // `nameref` is typeset with -n implied.
+        "nameref" => ("AEFHLRTUZafghiklmnprtuxz", "n"),
         _ => ("AEFHLRTUZafghiklmnprtuxz", ""),
     }
 }

@@ -3504,6 +3504,8 @@ fn exec_list(items: &[ListItem]) -> i32 {
         };
         with_shell(|s| s.last_status = status);
         crate::trap::run_pending();
+        crate::builtins::sched_run_due();
+        crate::builtins::tty_restore();
     }
     status
 }
@@ -4362,6 +4364,8 @@ pub fn run_input(mut next: impl FnMut(bool) -> InputLine, mut on_command: impl F
         let is_interactive = interactive();
         if is_interactive && buf.is_empty() {
             reap_jobs(true);
+            crate::builtins::sched_run_due();
+            crate::builtins::tty_restore();
         }
         let eof = match crate::shell::outside_toplevel(|| next(!buf.is_empty())) {
             InputLine::Line(mut l) => {

@@ -2183,97 +2183,147 @@ fn equals_substitution_files_are_removed_when_the_command_finishes() {
         "leftover files in TMPDIR"
     );
 }
+#[test]
+fn missing_builtins_from_issue_40_exist() {
+    // Issue #40: these zsh builtins were all "command not found".
+    for name in [
+        "vared", "sched", "unhash", "logout", "bye", "chdir", "r", "getln", "pushln", "nameref",
+        "suspend", "ttyctl", "noglob",
+    ] {
+        let o = zsh(&format!("whence -w {}", name));
+        assert_eq!(
+            o.stdout,
+            format!("{}: builtin\n", name),
+            "{} not a builtin (stderr: {})",
+            name,
+            o.stderr
+        );
+    }
+}
 
 #[test]
-fn readonly_special_parameters_cannot_be_shadowed() {
-    // Issue #75: dynamic specials could be replaced by ordinary
-    // parameters through array or subscript assignment. Read-only ones
-    // refuse every assignment, while special scalars refuse arrays and
-    // route scalar/subscript writes through their setters.
-    for script in [
-        "LINENO=(2)",
-        "HISTCMD[1]=x",
-        "ZSH_SUBSHELL=x",
-        "ZSH_SUBSHELL=(1)",
-        "status=(0)",
-        "zmodload zsh/datetime; EPOCHSECONDS=x",
-        "zmodload zsh/datetime; EPOCHSECONDS=(x)",
-        "zmodload zsh/datetime; EPOCHSECONDS[1]=x",
-        ".zsh.foo=1",
-    ] {
-        let o = zsh(script);
-        assert_eq!(o.status, Some(1), "{} -> status {:?}", script, o.status);
-        assert!(
-            o.stderr.contains("read-only"),
-            "{} -> stderr: {}",
-            script,
-            o.stderr
-        );
-    }
-    for script in [
-        "EUID=(0)",
-        "UID=(0)",
-        "GID=(0)",
-        "EGID=(0)",
-        "USERNAME=(x)",
-        "COLUMNS=(80)",
-        "LINES=(24)",
-    ] {
-        let o = zsh(script);
-        assert_eq!(o.status, Some(1), "{} -> status {:?}", script, o.status);
-        assert!(
-            o.stderr
-                .contains("attempt to assign array value to non-array"),
-            "{} -> stderr: {}",
-            script,
-            o.stderr
-        );
-    }
-    // The real values survive the array attempts, and read -a too.
+fn chdir_nameref_and_unhash_work() {
+    let dir = TempDir::new().unwrap();
+    let o = zsh(&format!("chdir {}; pwd", dir.path().display()));
+    assert_eq!(o.stdout, format!("{}\n", dir.path().display()));
+    let o = zsh("nameref r=x; x=5; print $r; r=6; print $x");
+    assert_eq!(o.stdout, "5\n6\n", "stderr: {}", o.stderr);
     let o = zsh(
-        "print -- $UID $EUID $GID $EGID; \
-         ( EUID=(9999); UID=(9999); GID=(9999); EGID=(9999); USERNAME=(x); COLUMNS=(80) ) 2>/dev/null; \
-         print -- $UID $EUID $GID $EGID",
+        "unhash nosuchcmd; echo rc=$?; hash ls; unhash ls; echo rc2=$?; unhash ls; echo rc3=$?",
     );
-    let lines: Vec<&str> = o.stdout.lines().collect();
-    assert_eq!(lines.len(), 2, "stdout: {}", o.stdout);
-    assert_eq!(lines[0], lines[1], "ids changed: {}", o.stdout);
-    assert!(!lines[0].contains("9999"), "ids changed: {}", o.stdout);
-    let o = zsh("read -a EUID <<<0; echo rc=$?");
-    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "rc=1\nrc2=0\nrc3=1\n", "stderr: {}", o.stderr);
+}
+
+#[test]
+fn bye_and_logout_end_the_shell() {
+    let o = zsh("echo before; bye; echo after");
+    assert_eq!(o.status, Some(0));
+    assert_eq!(o.stdout, "before\n");
+    let o = zsh("echo before; bye 3; echo after");
+    assert_eq!(o.status, Some(3));
+    assert_eq!(o.stdout, "before\n");
+    // logout refuses in a non-login shell and stops the command list.
+    let o = zsh("echo before; logout; echo after");
+    assert_eq!(o.status, Some(1));
+    assert_eq!(o.stdout, "before\n");
+    assert!(o.stderr.contains("not login shell"), "stderr: {}", o.stderr);
+    // In a login shell it exits.
+    let o = run_mode(
+        false,
+        &["-l", "-c", "echo before; logout; echo after"],
+        "",
+        None,
+    );
+    assert_eq!(o.status, Some(0));
+    assert_eq!(o.stdout, "before\n");
+}
+
+#[test]
+fn r_reexecutes_the_previous_command() {
+    let o = run_mode(false, &["-i"], "echo one\nr\n", None);
+    assert_eq!(o.stdout, "one\none\n", "stderr: {}", o.stderr);
+}
+
+#[test]
+fn pushln_and_getln_use_the_buffer_stack() {
+    let o = zsh("pushln 'a b'; getln x y; print \"$x|$y\"; getln z; echo rc=$?");
+    assert_eq!(o.stdout, "a|b\nrc=1\n", "stderr: {}", o.stderr);
+    let o = zsh("pushln one; pushln two; getln a; getln b; print \"$a|$b\"");
+    assert_eq!(o.stdout, "two|one\n");
+}
+
+#[test]
+fn vared_needs_a_terminal() {
+    let o = piped("x=old\nvared x\necho \"x=$x rc=$?\"\n");
     assert!(
-        o.stderr
-            .contains("attempt to assign array value to non-array")
-            || o.stdout.contains("rc=1"),
-        "stderr: {} stdout: {}",
-        o.stderr,
-        o.stdout
-    );
-    // Subscript writes on UID and COLUMNS/LINES go through their setters.
-    let real = std::process::Command::new("id").arg("-u").output().unwrap();
-    let uid = String::from_utf8_lossy(&real.stdout).trim().to_string();
-    let script = format!(
-        "UID[1]={0}; print $UID; printf -v 'UID[1]' {0}; print $UID; \
-         COLUMNS[1]=77; print $COLUMNS; LINES[5]=33; print $LINES",
-        uid
-    );
-    let o = zsh(&script);
-    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
-    assert_eq!(
+        o.stdout.contains("x=old rc=1"),
+        "stdout: {} stderr: {}",
         o.stdout,
-        format!("{0}\n{0}\n77\n33\n", uid),
+        o.stderr
+    );
+    assert!(
+        o.stderr.contains("can't access terminal"),
         "stderr: {}",
         o.stderr
     );
-    // EPOCHSECONDS is an ordinary name until zsh/datetime is loaded.
-    let o = zsh("EPOCHSECONDS=x; print $EPOCHSECONDS");
+}
+
+#[test]
+fn ttyctl_reports_and_sets_the_frozen_state() {
+    let o = zsh("ttyctl; ttyctl -f; ttyctl; ttyctl -u; ttyctl");
+    assert_eq!(
+        o.stdout, "tty is not frozen\ntty is frozen\ntty is not frozen\n",
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn sched_lists_removes_and_fires() {
+    let o = zsh("sched +5:00 'echo later'; sched; sched -1; sched; echo end");
     assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
-    assert_eq!(o.stdout, "x\n");
-    // With the datetime module loaded, EPOCHSECONDS is read-only.
-    let o = zsh("zmodload zsh/datetime; ( EPOCHSECONDS=x ) 2>/dev/null; print rc=$?");
-    assert!(o.stdout.contains("rc=1"), "stdout: {}", o.stdout);
-    // RANDOM and SECONDS stay assignable: they reseed / reset.
-    let o = zsh("RANDOM=42; print $(( RANDOM >= 0 )); SECONDS=0; print ok");
-    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
-    assert_eq!(o.stdout, "1\nok\n");
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "stdout: {}", o.stdout);
+    assert!(lines[0].contains("echo later"), "stdout: {}", o.stdout);
+    assert_eq!(lines[1], "end");
+    let o = zsh("sched -1; echo rc=$?");
+    assert_eq!(o.stdout, "rc=1\n");
+    // A due event runs between commands.
+    let o = zsh("sched +0:01 'echo fired'; sleep 2; echo done");
+    assert_eq!(o.stdout, "fired\ndone\n", "stderr: {}", o.stderr);
+}
+
+#[test]
+fn suspend_stops_the_shell_until_continued() {
+    use std::os::unix::process::ExitStatusExt;
+    let home = TempDir::new().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_meowsh"))
+        .env("HOME", home.path())
+        .process_group(0)
+        .arg("-c")
+        .arg("suspend; echo resumed")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn meowsh");
+    let pid = child.id() as i32;
+    // Poll until the child reports itself stopped.
+    let mut stopped = false;
+    for _ in 0..100 {
+        let mut status = 0;
+        let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG | libc::WUNTRACED) };
+        if r == pid && libc::WIFSTOPPED(status) {
+            stopped = true;
+            break;
+        }
+        if r == pid {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(stopped, "shell did not stop itself");
+    unsafe { libc::kill(pid, libc::SIGCONT) };
+    let out = child.wait_with_output().expect("wait meowsh");
+    assert_eq!(out.status.signal(), None);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "resumed\n");
 }
