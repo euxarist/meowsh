@@ -4281,6 +4281,19 @@ fn process_subst_in(src: &str, read: bool) -> Option<String> {
     Some(format!("/dev/fd/{}", fd))
 }
 
+// Writes a history-expanded line where zsh's interactive output
+// (`shout`) goes: the controlling terminal if there is one, else stderr.
+fn echo_expanded_history(text: &str) {
+    let bytes = crate::shell::zstr_to_bytes(text);
+    let fd = crate::sys::open(c"/dev/tty", libc::O_WRONLY | libc::O_NOCTTY, 0);
+    if fd >= 0 {
+        let _ = crate::sys::write_fd(fd, &bytes);
+        crate::sys::close(fd);
+    } else {
+        let _ = crate::sys::write_fd(2, &bytes);
+    }
+}
+
 /// One line of input for `run_input`.
 pub enum InputLine {
     Line(String),
@@ -4326,12 +4339,11 @@ pub fn run_input(mut next: impl FnMut(bool) -> InputLine, mut on_command: impl F
                         with_shell(|s| s.history.lock().map(|h| h.clone()).unwrap_or_default());
                     match crate::history::expand(&l, &hist) {
                         Ok(new) => {
-                            // zsh shows the expanded line on stderr
-                            // whether or not the input is a terminal:
-                            // with piped input it is the only record
-                            // of what actually ran.
+                            // zsh writes the expanded line to its
+                            // terminal output (`shout`), which is
+                            // stderr when there is no controlling tty.
                             if new != l {
-                                let _ = crate::sys::write_fd(2, &crate::shell::zstr_to_bytes(&new));
+                                echo_expanded_history(&new);
                             }
                             l = new;
                         }
