@@ -2170,7 +2170,7 @@ fn equals_substitution_files_are_removed_when_the_command_finishes() {
     // contents), and an assignment in a substitution still yields the
     // path; both files are gone once their commands have finished.
     let script = format!(
-        "TMPPREFIX={0}; cat =(echo inside); x=$(f==(echo sub); echo $f); [[ $x == {0}* ]] && echo path-ok; ls {1} | wc -l",
+        "TMPPREFIX={0}; cat =(echo inside); x=$(f==(echo sub); echo $f); [[ $x == {0}* ]] && echo path-ok; ls {1} | wc -l | tr -d ' '",
         prefix.display(),
         dir.path().display()
     );
@@ -2181,6 +2181,123 @@ fn equals_substitution_files_are_removed_when_the_command_finishes() {
         std::fs::read_dir(dir.path()).unwrap().count(),
         0,
         "leftover files in TMPDIR"
+    );
+}
+
+#[test]
+fn readonly_special_parameters_cannot_be_shadowed() {
+    // Issue #75: dynamic specials could be replaced by ordinary
+    // parameters through array or subscript assignment. Read-only ones
+    // refuse every assignment, while special scalars refuse arrays and
+    // route scalar/subscript writes through their setters.
+    for script in [
+        "LINENO=(2)",
+        "HISTCMD[1]=x",
+        "ZSH_SUBSHELL=x",
+        "ZSH_SUBSHELL=(1)",
+        "status=(0)",
+        "zmodload zsh/datetime; EPOCHSECONDS=x",
+        "zmodload zsh/datetime; EPOCHSECONDS=(x)",
+        "zmodload zsh/datetime; EPOCHSECONDS[1]=x",
+        ".zsh.foo=1",
+    ] {
+        let o = zsh(script);
+        assert_eq!(o.status, Some(1), "{} -> status {:?}", script, o.status);
+        assert!(
+            o.stderr.contains("read-only"),
+            "{} -> stderr: {}",
+            script,
+            o.stderr
+        );
+    }
+    for script in [
+        "EUID=(0)",
+        "UID=(0)",
+        "GID=(0)",
+        "EGID=(0)",
+        "USERNAME=(x)",
+        "COLUMNS=(80)",
+        "LINES=(24)",
+    ] {
+        let o = zsh(script);
+        assert_eq!(o.status, Some(1), "{} -> status {:?}", script, o.status);
+        assert!(
+            o.stderr
+                .contains("attempt to assign array value to non-array"),
+            "{} -> stderr: {}",
+            script,
+            o.stderr
+        );
+    }
+    // The real values survive the array attempts, and read -a too.
+    let o = zsh(
+        "print -- $UID $EUID $GID $EGID; \
+         ( EUID=(9999); UID=(9999); GID=(9999); EGID=(9999); USERNAME=(x); COLUMNS=(80) ) 2>/dev/null; \
+         print -- $UID $EUID $GID $EGID",
+    );
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "stdout: {}", o.stdout);
+    assert_eq!(lines[0], lines[1], "ids changed: {}", o.stdout);
+    assert!(!lines[0].contains("9999"), "ids changed: {}", o.stdout);
+    let o = zsh("read -a EUID <<<0; echo rc=$?");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("attempt to assign array value to non-array")
+            || o.stdout.contains("rc=1"),
+        "stderr: {} stdout: {}",
+        o.stderr,
+        o.stdout
+    );
+    // Subscript writes on UID and COLUMNS/LINES go through their setters.
+    let real = std::process::Command::new("id").arg("-u").output().unwrap();
+    let uid = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    let script = format!(
+        "UID[1]={0}; print $UID; printf -v 'UID[1]' {0}; print $UID; \
+         COLUMNS[1]=77; print $COLUMNS; LINES[5]=33; print $LINES",
+        uid
+    );
+    let o = zsh(&script);
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(
+        o.stdout,
+        format!("{0}\n{0}\n77\n33\n", uid),
+        "stderr: {}",
+        o.stderr
+    );
+    // EPOCHSECONDS is an ordinary name until zsh/datetime is loaded.
+    let o = zsh("EPOCHSECONDS=x; print $EPOCHSECONDS");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "x\n");
+    // With the datetime module loaded, EPOCHSECONDS is read-only.
+    let o = zsh("zmodload zsh/datetime; ( EPOCHSECONDS=x ) 2>/dev/null; print rc=$?");
+    assert!(o.stdout.contains("rc=1"), "stdout: {}", o.stdout);
+    // RANDOM and SECONDS stay assignable: they reseed / reset.
+    let o = zsh("RANDOM=42; print $(( RANDOM >= 0 )); SECONDS=0; print ok");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "1\nok\n");
+}
+
+#[test]
+fn jobs_lists_nothing_inside_a_pipeline_subshell() {
+    // Issue #44: a pipeline stage is a subshell, and a subshell has no
+    // jobs of the parent's to list; zsh prints nothing there.
+    let o = zsh("sleep 2 & jobs | wc -l | tr -d ' '; kill %1; wait");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "0\n", "stdout: {}", o.stdout);
+    // The parent shell still lists its own job.
+    let o = zsh("sleep 2 & jobs | wc -l | tr -d ' '; jobs; kill %1; wait");
+    assert!(
+        o.stdout.contains("sleep"),
+        "parent jobs listing lost: {}",
+        o.stdout
+    );
+    // A subshell still lists a job started inside it, at job number 2.
+    let o = zsh("( sleep 0.2 & jobs ); wait");
+    assert!(
+        o.stdout.contains("[2]") && o.stdout.contains("sleep"),
+        "subshell job listing lost: {}",
+        o.stdout
     );
 }
 
