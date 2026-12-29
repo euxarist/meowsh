@@ -3043,20 +3043,17 @@ fn quote_minimal(s: &str, plus: bool) -> String {
         let mut out = String::from("$'");
         for c in s.chars() {
             if let Some(b) = crate::shell::decode_raw_byte(c) {
-                out.push_str(&format!("\\{:03o}", b));
+                crate::shell::push_quoted_byte(&mut out, b);
                 continue;
             }
-            match c {
-                '\\' => out.push_str("\\\\"),
-                '\'' => out.push_str("\\'"),
-                '\n' => out.push_str("\\n"),
-                '\t' => out.push_str("\\t"),
-                '\x7f' => out.push_str("\\C-?"),
-                c if (c as u32) < 32 => {
-                    out.push_str("\\C-");
-                    out.push(char::from(b'@' + c as u8));
-                }
-                c => out.push(c),
+            if (c as u32) < 0x20 || c == '\x7f' {
+                crate::shell::push_quoted_byte(&mut out, c as u8);
+            } else if c == '\\' {
+                out.push_str("\\\\");
+            } else if c == '\'' {
+                out.push_str("\\'");
+            } else {
+                out.push(c);
             }
         }
         out.push('\'');

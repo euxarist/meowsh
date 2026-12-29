@@ -748,6 +748,23 @@ fn q_flag_quotes_each_unprintable_character_on_its_own() {
 }
 
 #[test]
+fn q_plus_escapes_quote_and_backslash_after_control_and_meta_prefixes() {
+    let (_, out, err) = sh(
+        "x=$'\\x1C\\x9C'; print -r -- ${(q+)x}; y=$'\\xA7\\xDC'; print -r -- ${(q+)y}; declare -p x y",
+    );
+    assert_eq!(
+        out,
+        r#"$'\C-\\\M-\C-\\'
+$'\M-\'\M-\\'
+typeset x=$'\C-\\\M-\C-\\'
+typeset y=$'\M-\'\M-\\'
+"#,
+        "stderr: {}",
+        err
+    );
+}
+
+#[test]
 fn break_and_continue_outside_a_loop_are_fatal() {
     for cmd in [
         "break",

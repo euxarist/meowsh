@@ -3212,6 +3212,60 @@ pub fn locale_chars(s: &str) -> Vec<char> {
     }
 }
 
+/// Appends a byte as zsh's quoted `$'...'` does (`nicechar` with
+/// quotable set): `\M-` for the high bit, `\C-` for controls, and a
+/// backslash before a literal `\` or `'` that follows either prefix.
+pub fn push_quoted_byte(out: &mut String, b: u8) {
+    if b & 0x80 != 0 {
+        if crate::options::is_set("printeightbit") {
+            out.push(raw_byte_char(b));
+            return;
+        }
+        out.push_str("\\M-");
+        let low = b & 0x7f;
+        if low == 0x7f {
+            out.push_str("\\C-?");
+        } else if low == b'\n' {
+            out.push_str("\\n");
+        } else if low == b'\t' {
+            out.push_str("\\t");
+        } else if low < 0x20 {
+            out.push_str("\\C-");
+            let ch = char::from(low + 0x40);
+            if ch == '\\' || ch == '\'' {
+                out.push('\\');
+            }
+            out.push(ch);
+        } else {
+            let ch = char::from(low);
+            if ch == '\\' || ch == '\'' {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        return;
+    }
+    if b == 0x7f {
+        out.push_str("\\C-?");
+    } else if b == b'\n' {
+        out.push_str("\\n");
+    } else if b == b'\t' {
+        out.push_str("\\t");
+    } else if b < 0x20 {
+        out.push_str("\\C-");
+        let ch = char::from(b + 0x40);
+        if ch == '\\' || ch == '\'' {
+            out.push('\\');
+        }
+        out.push(ch);
+    } else if b == b'\\' || b == b'\'' {
+        out.push('\\');
+        out.push(char::from(b));
+    } else {
+        out.push(char::from(b));
+    }
+}
+
 /// Renders a single byte using zsh's `nicechar` (`\M-`, `^X`, `^?`).
 pub fn nice_byte_char(mut b: u8) -> String {
     let mut out = String::new();
