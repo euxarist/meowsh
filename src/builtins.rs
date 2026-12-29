@@ -230,6 +230,7 @@ pub fn is_builtin(name: &str) -> bool {
             | "pcre_match"
             | "pcre_study"
             | "zsocket"
+            | "nameref"
     ) || crate::zfiles::is_name(name)
     {
         return !builtin_disabled(name) && crate::modules::feature_enabled(&format!("b:{}", name));
@@ -1678,6 +1679,10 @@ impl Drop for EchoOff {
 }
 
 fn builtin_read(words: &[String]) -> i32 {
+    builtin_read_named(words, "read")
+}
+
+fn builtin_read_named(words: &[String], name: &str) -> i32 {
     let mut fd = 0;
     // -u or -p named where to read from.
     let mut explicit_fd = false;
@@ -1750,14 +1755,14 @@ fn builtin_read(words: &[String]) -> i32 {
                         fd = n;
                         explicit_fd = true;
                     }
-                    None => return usage("read", "-u: bad file descriptor"),
+                    None => return usage(name, "-u: bad file descriptor"),
                 },
                 'p' => match with_shell(|s| s.coproc) {
                     Some((_, r)) => {
                         fd = r;
                         explicit_fd = true;
                     }
-                    None => return usage("read", "-p: no coprocess"),
+                    None => return usage(name, "-p: no coprocess"),
                 },
                 'E' => echo = true,
                 'e' => {
@@ -1776,7 +1781,7 @@ fn builtin_read(words: &[String]) -> i32 {
                         0.0
                     });
                 }
-                _ => return usage("read", &format!("-{}: invalid option", c)),
+                _ => return usage(name, &format!("-{}: invalid option", c)),
             }
         }
         i += 1;
@@ -1802,7 +1807,7 @@ fn builtin_read(words: &[String]) -> i32 {
     }
     for n in &names {
         if !is_valid_name(n) {
-            builtin_err("read", &format!("`{}': not a valid identifier", n));
+            builtin_err(name, &format!("`{}': not a valid identifier", n));
             return 2;
         }
     }
@@ -1863,14 +1868,20 @@ fn builtin_read(words: &[String]) -> i32 {
     let mut escaped: Vec<bool> = Vec::new();
     let mut got_delim = false;
     let mut pending_backslash = false;
+    let mut stack_status: Option<i32> = None;
     if from_stack {
         match crate::print::pop_buffer_stack() {
             Some(line) => {
+                stack_status = Some(if line.is_empty() { 1 } else { 0 });
                 bytes = line.into_bytes();
                 escaped = vec![false; bytes.len()];
                 got_delim = true;
             }
-            None => return 1,
+            None => {
+                // zsh: an empty buffer stack sets the result empty and
+                // returns failure, without reading stdin.
+                stack_status = Some(1);
+            }
         }
     }
     if !from_stack {
@@ -1958,7 +1969,7 @@ fn builtin_read(words: &[String]) -> i32 {
             out(&format!("{}\n", line));
         }
         if echo_only {
-            return if got_delim || !bytes.is_empty() { 0 } else { 1 };
+            return stack_status.unwrap_or(i32::from(!(got_delim || !bytes.is_empty())));
         }
     }
 
@@ -1976,6 +1987,9 @@ fn builtin_read(words: &[String]) -> i32 {
     };
     if !ok {
         return 1;
+    }
+    if let Some(st) = stack_status {
+        return st;
     }
     if got_delim {
         0
@@ -4836,94 +4850,153 @@ fn builtin_unhash(words: &[String]) -> i32 {
             }
         }
     }
-    let mut status = 0;
-    for name in &words[i..] {
-        let removed = with_shell(|s| {
-            if dirs {
-                crate::shell::NAMED_DIRS
+    let names = &words[i..];
+    if names.is_empty() {
+        builtin_err("unhash", "not enough arguments");
+        return 1;
+    }
+    // Flag precedence is zsh's: -d, -f, -s, -a, then the command hash.
+    let table = if dirs {
+        0
+    } else if funcs {
+        1
+    } else if suffix {
+        2
+    } else if aliases {
+        3
+    } else {
+        4
+    };
+    let remove = |name: &str, pat: bool| -> usize {
+        if !pat {
+            return match table {
+                0 => crate::shell::NAMED_DIRS
                     .lock()
-                    .map(|mut d| {
-                        if pattern {
-                            let keys: Vec<String> = d
-                                .keys()
-                                .filter(|k| crate::pattern::matches(name, k))
-                                .cloned()
-                                .collect();
-                            let n = keys.len();
-                            for k in keys {
-                                d.remove(&k);
-                            }
-                            n
-                        } else {
-                            d.remove(name).is_some() as usize
-                        }
-                    })
-                    .unwrap_or(0)
-            } else if aliases {
-                let m = s.alias_map(false);
-                if pattern {
-                    let keys: Vec<String> = m
-                        .keys()
-                        .filter(|k| crate::pattern::matches(name, k))
-                        .cloned()
-                        .collect();
-                    let n = keys.len();
-                    for k in keys {
-                        m.remove(&k);
-                    }
-                    n
-                } else {
-                    m.remove(name).is_some() as usize
-                }
-            } else if suffix {
-                let m = s.assoc_entry(crate::types::SALIASES);
-                if pattern {
-                    let keys: Vec<String> = m
-                        .keys()
-                        .filter(|k| crate::pattern::matches(name, k))
-                        .cloned()
-                        .collect();
-                    let n = keys.len();
-                    for k in keys {
-                        m.remove(&k);
-                    }
-                    n
-                } else {
-                    m.remove(name).is_some() as usize
-                }
-            } else if funcs {
-                if pattern {
-                    let keys: Vec<String> = s
-                        .functions
-                        .keys()
-                        .filter(|k| crate::pattern::matches(name, k))
-                        .cloned()
-                        .collect();
-                    let n = keys.len();
-                    for k in keys {
-                        s.functions.remove(&k);
-                    }
-                    n
-                } else {
-                    s.functions.remove(name).is_some() as usize
-                }
-            } else if pattern {
-                let keys: Vec<String> = s
-                    .cmd_hash
+                    .map(|mut d| d.remove(name).is_some() as usize)
+                    .unwrap_or(0),
+                1 => with_shell(|s| s.functions.remove(name).is_some() as usize),
+                2 => with_shell(|s| {
+                    s.assoc_entry(crate::types::SALIASES).remove(name).is_some() as usize
+                }),
+                3 => with_shell(|s| s.alias_map(false).remove(name).is_some() as usize),
+                _ => with_shell(|s| s.cmd_hash.remove(name).is_some() as usize),
+            };
+        }
+        // Pattern matching takes the shell lock internally, so collect
+        // the keys first and match outside it.
+        let keys: Vec<String> = match table {
+            0 => crate::shell::NAMED_DIRS
+                .lock()
+                .map(|d| d.keys().cloned().collect())
+                .unwrap_or_default(),
+            1 => with_shell(|s| s.functions.keys().cloned().collect()),
+            2 => with_shell(|s| {
+                s.assoc_entry(crate::types::SALIASES)
                     .keys()
-                    .filter(|k| crate::pattern::matches(name, k))
                     .cloned()
-                    .collect();
-                let n = keys.len();
-                for k in keys {
+                    .collect()
+            }),
+            3 => with_shell(|s| s.alias_map(false).keys().cloned().collect()),
+            _ => with_shell(|s| s.cmd_hash.keys().cloned().collect()),
+        };
+        let targets: Vec<String> = keys
+            .into_iter()
+            .filter(|k| crate::pattern::matches(name, k))
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        let n = targets.len();
+        match table {
+            0 => {
+                if let Ok(mut d) = crate::shell::NAMED_DIRS.lock() {
+                    for k in targets {
+                        d.remove(&k);
+                    }
+                }
+            }
+            1 => with_shell(|s| {
+                for k in targets {
+                    s.functions.remove(&k);
+                }
+            }),
+            2 => with_shell(|s| {
+                let m = s.assoc_entry(crate::types::SALIASES);
+                for k in targets {
+                    m.remove(&k);
+                }
+            }),
+            3 => with_shell(|s| {
+                let m = s.alias_map(false);
+                for k in targets {
+                    m.remove(&k);
+                }
+            }),
+            _ => with_shell(|s| {
+                for k in targets {
                     s.cmd_hash.remove(&k);
                 }
-                n
-            } else {
-                s.cmd_hash.remove(name).is_some() as usize
+            }),
+        }
+        n
+    };
+    if pattern {
+        let mut status = 0;
+        let mut matched = 0;
+        for name in names {
+            let mut escaped = false;
+            let mut bad = crate::pattern::Pattern::new(name).is_bad();
+            let chars: Vec<char> = name.chars().collect();
+            let mut k = 0;
+            while k < chars.len() {
+                let c = chars[k];
+                k += 1;
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '[' {
+                    let mut closed = false;
+                    while k < chars.len() {
+                        if chars[k] == ':' && chars.get(k + 1) == Some(&']') && k + 1 < chars.len()
+                        {
+                            // [:] class-term opener: skip to its closing :]
+                            k += 2;
+                            while k + 1 < chars.len() {
+                                if chars[k] == ':' && chars[k + 1] == ']' {
+                                    k += 2;
+                                    break;
+                                }
+                                k += 1;
+                            }
+                        } else if chars[k] == ']' {
+                            k += 1;
+                            closed = true;
+                            break;
+                        } else {
+                            k += 1;
+                        }
+                    }
+                    if !closed {
+                        bad = true;
+                    }
+                }
             }
-        });
-        if removed == 0 {
+            if bad {
+                builtin_err("unhash", &format!("bad pattern : {}", name));
+                status = 1;
+                continue;
+            }
+            matched += remove(name, true);
+        }
+        if matched == 0 {
+            status = 1;
+        }
+        return status;
+    }
+    let mut status = 0;
+    for name in names {
+        if remove(name, false) == 0 {
             builtin_err("unhash", &format!("no such hash table element: {}", name));
             status = 1;
         }
@@ -4931,16 +5004,50 @@ fn builtin_unhash(words: &[String]) -> i32 {
     status
 }
 
-/// `suspend`: stops the shell's process group with SIGSTOP, the way
-/// Ctrl-Z stops a job. `-f` is accepted, as in zsh.
+/// `suspend`: stops the shell's process group, as Ctrl-Z does. A login
+/// shell refuses unless `-f` is given.
 fn builtin_suspend(words: &[String]) -> i32 {
-    for a in &words[1..] {
-        if a != "-f" {
-            builtin_err("suspend", &format!("bad option: {}", a));
-            return 1;
+    let mut force = false;
+    let mut i = 1;
+    while let Some(a) = words.get(i) {
+        let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty()) else {
+            break;
+        };
+        if flags == "-" {
+            i += 1;
+            break;
         }
+        for c in flags.chars() {
+            match c {
+                'f' => force = true,
+                _ => {
+                    builtin_err("suspend", &format!("bad option: -{}", c));
+                    return 1;
+                }
+            }
+        }
+        i += 1;
     }
-    crate::sys::kill(0, libc::SIGSTOP);
+    if words.len() > i {
+        builtin_err("suspend", "too many arguments");
+        return 1;
+    }
+    if crate::options::is_set("login") && !force {
+        builtin_err("suspend", "can't suspend login shell");
+        return 1;
+    }
+    let jc = with_shell(|s| s.job_control);
+    if jc {
+        crate::sys::default_signal(libc::SIGTTIN);
+        crate::sys::default_signal(libc::SIGTSTP);
+        crate::sys::default_signal(libc::SIGTTOU);
+    }
+    crate::sys::kill(0, libc::SIGTSTP);
+    if jc {
+        crate::sys::ignore_signal(libc::SIGTTIN);
+        crate::sys::ignore_signal(libc::SIGTSTP);
+        crate::sys::ignore_signal(libc::SIGTTOU);
+    }
     0
 }
 
@@ -4953,7 +5060,11 @@ static TTY_STATE: std::sync::Mutex<(bool, Option<libc::termios>)> =
 
 fn tty_fd() -> i32 {
     let fd = crate::jobs::TTY_FD.load(std::sync::atomic::Ordering::SeqCst);
-    if fd >= 0 { fd } else { 0 }
+    if fd >= 0 {
+        fd
+    } else {
+        0
+    }
 }
 
 /// `ttyctl`: -f freezes the terminal settings (they are restored
@@ -5010,8 +5121,8 @@ pub fn tty_restore() {
 
 // ---- sched ----------------------------------------------------------------
 
-// (when, in epoch seconds, what to run), in the order scheduled.
-static SCHED_EVENTS: std::sync::Mutex<Vec<(i64, String)>> = std::sync::Mutex::new(Vec::new());
+// (when, trash-zle flag, what to run), kept in time order.
+static SCHED_EVENTS: std::sync::Mutex<Vec<(i64, bool, String)>> = std::sync::Mutex::new(Vec::new());
 
 fn sched_now() -> i64 {
     std::time::SystemTime::now()
@@ -5020,78 +5131,143 @@ fn sched_now() -> i64 {
         .unwrap_or(0)
 }
 
-// Parses a sched time: +mm:ss or +hh:mm:ss (relative) or hh:mm[:ss]
-// (that time today, or tomorrow if it has passed).
+// zsh's zstrtol(s, &end, 10): an optional sign and decimal digits,
+// with the rest left in place (0 and no progress when none).
+fn sched_num(s: &str) -> (i64, &str) {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut neg = false;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        neg = b[i] == b'-';
+        i += 1;
+    }
+    let start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start {
+        return (0, s);
+    }
+    let n = s[start..i].parse::<i64>().unwrap_or(0);
+    (if neg { -n } else { n }, &s[i..])
+}
+
+// Parses a sched time as zsh's bin_sched does: +[hh[:mm[:ss]]] or
+// +seconds relative, or hh:mm[:ss][ap] / raw seconds absolute.
 fn sched_parse_time(arg: &str, now: i64) -> Option<i64> {
-    let (rel, body) = match arg.strip_prefix('+') {
-        Some(b) => (true, b),
-        None => (false, arg),
-    };
-    let parts: Vec<i64> = body
-        .split(':')
-        .map(|p| p.parse().ok())
-        .collect::<Option<Vec<_>>>()?;
-    let (h, m, s) = match parts.as_slice() {
-        [m, s] if *m < 60 && *s < 60 => (0, *m, *s),
-        [h, m, s] if *h < 24 && *m < 60 && *s < 60 => (*h, *m, *s),
-        _ => return None,
-    };
-    if rel {
-        return Some(now + h * 3600 + m * 60 + s);
+    if let Some(rest) = arg.strip_prefix('+') {
+        let (zl, rest) = sched_num(rest);
+        if let Some(rest) = rest.strip_prefix(':') {
+            let (m, rest) = sched_num(rest);
+            let (sec, rest) = match rest.strip_prefix(':') {
+                Some(r) => sched_num(r),
+                None => (0, rest),
+            };
+            if !rest.is_empty() {
+                return None;
+            }
+            return Some(now + zl * 3600 + m * 60 + sec);
+        }
+        if rest.is_empty() {
+            return Some(now + zl);
+        }
+        return None;
     }
-    let tm = crate::zdatetime::localtime(now)?;
-    let midnight = now - (tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 + tm.tm_sec as i64);
-    let mut at = midnight + h * 3600 + m * 60 + s;
-    if at <= now {
-        at += 86400;
+    let (zl, rest) = sched_num(arg);
+    if let Some(rest) = rest.strip_prefix(':') {
+        let h = zl;
+        let (m, rest) = sched_num(rest);
+        let (sec, rest) = match rest.strip_prefix(':') {
+            Some(r) => sched_num(r),
+            None => (0, rest),
+        };
+        let mut h = h;
+        if !rest.is_empty() {
+            match rest.as_bytes()[0] {
+                b'p' | b'P' => h += 12,
+                b'a' | b'A' => {}
+                _ => return None,
+            }
+        }
+        let tm = crate::zdatetime::localtime(now)?;
+        let mut t = now - (tm.tm_sec as i64 + tm.tm_min as i64 * 60 + tm.tm_hour as i64 * 3600)
+            + h * 3600
+            + m * 60
+            + sec;
+        if t < now {
+            t += 3600 * 24;
+        }
+        return Some(t);
     }
-    Some(at)
+    if rest.is_empty() {
+        return Some(zl);
+    }
+    None
 }
 
 fn builtin_sched(words: &[String]) -> i32 {
     let args = &words[1..];
-    if args.is_empty() {
+    let mut i = 0;
+    let mut trash = false;
+    while i < args.len() && args[i].starts_with('-') {
+        let arg = &args[i][1..];
+        if arg.starts_with(|c: char| c.is_ascii_digit()) {
+            let (sn, _) = sched_num(arg);
+            if sn == 0 {
+                builtin_err("sched", "usage for delete: sched -<item#>.");
+                return 1;
+            }
+            let mut events = SCHED_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+            let idx = sn as usize - 1;
+            if idx >= events.len() {
+                builtin_err("sched", "not that many entries");
+                return 1;
+            }
+            events.remove(idx);
+            return 0;
+        } else if arg == "-" {
+            // `--` ends options.
+            i += 1;
+            break;
+        } else if arg == "o" {
+            trash = true;
+            i += 1;
+        } else if arg.is_empty() {
+            builtin_err("sched", "option expected");
+            return 1;
+        } else {
+            let c = arg.chars().next().unwrap_or('?');
+            builtin_err("sched", &format!("bad option: -{}", c));
+            return 1;
+        }
+    }
+    if i >= args.len() {
         let events = SCHED_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
         let mut text = String::new();
-        for (i, (at, cmd)) in events.iter().enumerate() {
+        for (k, (at, trash, cmd)) in events.iter().enumerate() {
             let when = crate::zdatetime::localtime(*at)
-                .and_then(|tm| crate::zdatetime::format_time(b"%a %b %e %H:%M:%S", &tm, 0))
+                .and_then(|tm| crate::zdatetime::format_time(b"%a %b %e %k:%M:%S", &tm, 0))
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default();
-            text.push_str(&format!("{:>3} {} {}\n", i + 1, when, cmd));
+            let flag = if *trash { "-o " } else { "" };
+            let end = if cmd.starts_with('-') { "-- " } else { "" };
+            text.push_str(&format!("{:>3} {} {}{}{}\n", k + 1, when, flag, end, cmd));
         }
         out(&text);
         return 0;
     }
-    // `sched -N` removes the Nth entry (the listing's numbers).
-    if let Some(n) = args[0].strip_prefix('-') {
-        if let Ok(n) = n.parse::<usize>() {
-            if args.len() > 1 {
-                builtin_err("sched", "too many arguments");
-                return 1;
-            }
-            let mut events = SCHED_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
-            if n == 0 || n > events.len() {
-                builtin_err("sched", "not that many entries");
-                return 1;
-            }
-            events.remove(n - 1);
-            return 0;
-        }
+    if args.len() - i < 2 {
+        builtin_err("sched", "not enough arguments");
+        return 1;
     }
-    let Some(at) = sched_parse_time(&args[0], sched_now()) else {
-        builtin_err("sched", &format!("bad time specification: {}", args[0]));
+    let Some(at) = sched_parse_time(&args[i], sched_now()) else {
+        builtin_err("sched", "bad time specifier");
         return 1;
     };
-    if args.len() < 2 {
-        builtin_err("sched", "no command given");
-        return 1;
-    }
-    let cmd = args[1..].join(" ");
-    SCHED_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push((at, cmd));
+    let cmd = args[i + 1..].join(" ");
+    let mut events = SCHED_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+    let pos = events.iter().position(|e| at < e.0).unwrap_or(events.len());
+    events.insert(pos, (at, trash, cmd));
     0
 }
 
@@ -5107,7 +5283,7 @@ pub fn sched_run_due() {
         let mut i = 0;
         while i < events.len() {
             if events[i].0 <= now {
-                due.push(events.remove(i).1);
+                due.push(events.remove(i).2);
             } else {
                 i += 1;
             }
@@ -5132,52 +5308,47 @@ fn builtin_pushln(words: &[String]) -> i32 {
 /// no names the whole line goes to REPLY. Status 1 when there is no
 /// line to take.
 fn builtin_getln(words: &[String]) -> i32 {
-    let line = match crate::print::pop_buffer_stack() {
-        Some(l) => l,
-        None => {
-            // With a terminal and an empty stack, read a line from
-            // it, as a widget-context getln does.
-            if !crate::sys::isatty(0) {
-                return 1;
-            }
-            let mut reader = crate::sys::LineReader::new(0);
-            match reader.read_line() {
-                Some(l) => l.trim_end_matches('\n').to_string(),
-                None => return 1,
-            }
+    // zsh's getln is `read -z -r` with only -e -c -n -A -l -E accepted.
+    let mut args: Vec<String> = Vec::new();
+    let mut completion = false;
+    let mut i = 1;
+    while let Some(a) = words.get(i) {
+        if a == "--" {
+            args.push("--".to_string());
+            i += 1;
+            break;
         }
-    };
-    let names = &words[1..];
-    if names.is_empty() {
-        return i32::from(!var_set("REPLY", &line, false));
-    }
-    let mut rest = line.as_str();
-    let mut status = 0;
-    for (k, name) in names.iter().enumerate() {
-        rest = rest.trim_start_matches([' ', '\t']);
-        let value = if k + 1 == names.len() {
-            let v = rest.trim_end_matches([' ', '\t']).to_string();
-            rest = "";
-            v
-        } else {
-            match rest.find([' ', '\t']) {
-                Some(p) => {
-                    let v = rest[..p].to_string();
-                    rest = &rest[p..];
-                    v
-                }
-                None => {
-                    let v = rest.to_string();
-                    rest = "";
-                    v
-                }
-            }
+        let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty()) else {
+            break;
         };
-        if !var_set(name, &value, false) {
-            status = 1;
+        let mut kept = String::new();
+        for c in flags.chars() {
+            match c {
+                'e' | 'A' | 'E' => kept.push(c),
+                'n' => {}
+                'c' | 'l' => completion = true,
+                _ => {
+                    builtin_err("getln", &format!("bad option: -{}", c));
+                    return 1;
+                }
+            }
         }
+        if !kept.is_empty() {
+            args.push(format!("-{}", kept));
+        }
+        i += 1;
     }
-    status
+    if completion {
+        builtin_err(
+            "getln",
+            "no loaded module provides read for completion context",
+        );
+        return 1;
+    }
+    args.extend(words[i.min(words.len())..].iter().cloned());
+    let mut call = vec!["getln".to_string(), "-z".to_string(), "-r".to_string()];
+    call.extend(args);
+    builtin_read_named(&call, "getln")
 }
 
 // ---- vared ------------------------------------------------------------------
@@ -5186,70 +5357,250 @@ fn builtin_getln(words: &[String]) -> i32 {
 /// a terminal; without one it fails, as zsh's does.
 fn builtin_vared(words: &[String]) -> i32 {
     let mut prompt = String::new();
-    let mut name: Option<String> = None;
+    let mut rprompt = String::new();
+    let mut init_widget = "zle-line-init".to_string();
+    let mut finish_widget = "zle-line-finish".to_string();
+    let mut tty_arg: Option<String> = None;
+    let (mut arr, mut assoc, mut create) = (false, false, false);
+    let (mut history, mut first_ln, mut no_warn) = (false, false, false);
+    let mut positional: Vec<String> = Vec::new();
     let mut i = 1;
     while let Some(a) = words.get(i) {
         i += 1;
-        match a.as_str() {
-            "-p" => match words.get(i) {
-                Some(p) => {
-                    prompt = p.clone();
-                    i += 1;
+        if a == "--" {
+            positional.extend(words[i..].iter().cloned());
+            break;
+        }
+        let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty()) else {
+            positional.push(a.clone());
+            continue;
+        };
+        let mut chars = flags.chars();
+        while let Some(c) = chars.next() {
+            let mut take_arg = || -> Option<String> {
+                let rest: String = chars.by_ref().collect();
+                if !rest.is_empty() {
+                    Some(rest)
+                } else {
+                    let v = words.get(i).cloned();
+                    if v.is_some() {
+                        i += 1;
+                    }
+                    v
                 }
-                None => {
-                    builtin_err("vared", "argument expected after -p");
+            };
+            match c {
+                'a' => arr = true,
+                'A' => assoc = true,
+                'c' => create = true,
+                'e' => first_ln = true,
+                'g' => no_warn = true,
+                'h' => history = true,
+                'f' | 'i' | 'M' | 'm' | 'p' | 'r' | 't' => {
+                    let Some(v) = take_arg() else {
+                        builtin_err("vared", &format!("argument expected: -{}", c));
+                        return 1;
+                    };
+                    match c {
+                        'f' => finish_widget = v,
+                        'i' => init_widget = v,
+                        'p' => prompt = v,
+                        'r' => rprompt = v,
+                        't' => tty_arg = Some(v),
+                        _ => {}
+                    }
+                    if c == 'f' || c == 'i' || c == 'p' || c == 'r' || c == 't' {
+                        break;
+                    }
+                }
+                _ => {
+                    builtin_err("vared", &format!("bad option: -{}", c));
                     return 1;
                 }
-            },
-            // Accepted for compatibility; the editor session here is
-            // a plain one-line edit either way.
-            "-c" | "-e" | "-h" => {}
-            "-r" => {
-                // A right prompt: consumed and unused.
-                i += 1;
-            }
-            "-M" | "-m" | "-t" => {
-                // Keymap / tty arguments: consumed and unused.
-                i += 1;
-            }
-            other if other.starts_with('-') => {
-                builtin_err("vared", &format!("bad option: {}", other));
-                return 1;
-            }
-            other => {
-                if name.is_some() {
-                    builtin_err("vared", "too many parameters");
-                    return 1;
-                }
-                name = Some(other.to_string());
             }
         }
     }
-    let Some(name) = name else {
-        builtin_err("vared", "parameter name needed");
-        return 1;
-    };
-    if !crate::sys::isatty(0) {
-        builtin_err("vared", "can't access terminal");
+    if positional.is_empty() {
+        builtin_err("vared", "not enough arguments");
         return 1;
     }
-    let tty = crate::sys::dup_high(0);
-    crate::sys::set_cloexec(tty);
-    crate::zle::refresh::set_tty_fd(tty);
-    let initial = var_get(&name);
+    if positional.len() > 1 {
+        builtin_err("vared", "too many arguments");
+        return 1;
+    }
+    let name = positional.remove(0);
+    if arr && assoc {
+        builtin_err("vared", "specify only one of -a and -A");
+        return 1;
+    }
+    if (arr || assoc) && !create {
+        builtin_err(
+            "vared",
+            &format!("-{} ignored", if arr { 'a' } else { 'A' }),
+        );
+    }
+    let existing_kind = with_shell(|s| {
+        if s.assoc(&name).is_some() {
+            2
+        } else if s.array(&name).is_some() {
+            1
+        } else if s.param(&name).is_some() {
+            0
+        } else {
+            -1
+        }
+    });
+    let exists = existing_kind >= 0 || crate::shell::var_exists(&name);
+    if !exists && !create {
+        builtin_err("vared", &format!("no such variable: {}", name));
+        return 1;
+    }
+    let initial = if existing_kind == 1 {
+        let vals = crate::shell::array_get(&name).unwrap_or_default();
+        let ifs = var_get_opt("IFS").unwrap_or_else(|| " \t\n".to_string());
+        let mut parts = Vec::new();
+        for v in vals {
+            let mut out = String::new();
+            for c in v.chars() {
+                if c == '\\' {
+                    out.push('\\');
+                    out.push('\\');
+                } else if ifs.contains(c) {
+                    out.push('\\');
+                    out.push(c);
+                } else {
+                    out.push(c);
+                }
+            }
+            parts.push(out);
+        }
+        parts.join(" ")
+    } else if existing_kind == 2 {
+        let keys = crate::shell::assoc_keys(&name).unwrap_or_default();
+        let mut parts = Vec::new();
+        for k in keys {
+            let v = crate::shell::assoc_get(&name, &k).unwrap_or_default();
+            parts.push(format!("{}={}", k, v));
+        }
+        parts.join(" ")
+    } else if exists {
+        var_get(&name)
+    } else {
+        String::new()
+    };
+    let owned_tty: Option<i32> = match &tty_arg {
+        Some(path) => {
+            let Ok(cpath) = std::ffi::CString::new(crate::shell::zstr_to_bytes(path)) else {
+                builtin_err("vared", "can't access terminal");
+                return 1;
+            };
+            let fd = crate::sys::open(&cpath, libc::O_RDWR | libc::O_NOCTTY, 0);
+            if fd < 0 {
+                builtin_err("vared", "can't access terminal");
+                return 1;
+            }
+            if !crate::sys::isatty(fd) {
+                builtin_err("vared", &format!("{}: not a terminal", path));
+                crate::sys::close(fd);
+                return 1;
+            }
+            Some(fd)
+        }
+        None => {
+            if !crate::sys::isatty(0) {
+                builtin_err("vared", "can't access terminal");
+                return 1;
+            }
+            let fd = crate::sys::dup_high(0);
+            if fd >= 0 {
+                crate::sys::set_cloexec(fd);
+            }
+            Some(fd)
+        }
+    };
+    if let Some(fd) = owned_tty {
+        crate::zle::refresh::set_tty_fd(fd);
+    }
     let rendered = crate::shell::render_prompt(&prompt);
+    let rendered_right = if rprompt.is_empty() {
+        String::new()
+    } else {
+        crate::shell::render_prompt(&rprompt)
+    };
+    let _ = first_ln;
+    let flags = if history { crate::zle::ZLRF_HISTORY } else { 0 };
     match crate::zle::zleread(
         &rendered,
-        "",
-        0,
-        crate::zle::ZLCON_LINE_START,
-        "zle-line-init",
-        "zle-line-finish",
+        &rendered_right,
+        flags,
+        crate::zle::ZLCON_VARED,
+        &init_widget,
+        &finish_widget,
         Some(&initial),
     ) {
         crate::zle::ReadResult::Line(l) => {
             let l = l.trim_end_matches('\n');
-            i32::from(!var_set(&name, l, false))
+            let target_kind = if create {
+                if assoc {
+                    2
+                } else if arr {
+                    1
+                } else {
+                    0
+                }
+            } else {
+                existing_kind
+            };
+            if create {
+                with_shell(|s| {
+                    s.remove_param(&name);
+                });
+            }
+            let assign = || -> bool {
+                match target_kind {
+                    1 => {
+                        if create && !crate::shell::array_declare(&name) {
+                            return false;
+                        }
+                        let mut words_out = Vec::new();
+                        let mut cur = String::new();
+                        let mut esc = false;
+                        for c in l.chars() {
+                            if esc {
+                                cur.push(c);
+                                esc = false;
+                            } else if c == '\\' {
+                                esc = true;
+                            } else if c.is_whitespace() {
+                                if !cur.is_empty() {
+                                    words_out.push(std::mem::take(&mut cur));
+                                }
+                            } else {
+                                cur.push(c);
+                            }
+                        }
+                        if !cur.is_empty() {
+                            words_out.push(cur);
+                        }
+                        crate::shell::array_set(&name, words_out)
+                    }
+                    2 => {
+                        if create && !crate::shell::assoc_declare(&name) {
+                            return false;
+                        }
+                        let items: Vec<String> =
+                            l.split_whitespace().map(|w| w.to_string()).collect();
+                        crate::shell::array_set(&name, items)
+                    }
+                    _ => var_set(&name, l, false),
+                }
+            };
+            let ok = if no_warn {
+                crate::shell::without_assign_warnings(assign)
+            } else {
+                assign()
+            };
+            i32::from(!ok)
         }
         crate::zle::ReadResult::Eof => 1,
         crate::zle::ReadResult::Interrupted => 1,
@@ -5290,7 +5641,8 @@ fn builtin_fc(words: &[String]) -> i32 {
             .filter(|f| !f.is_empty() && !f.starts_with(|c: char| c.is_ascii_digit()))
         {
             Some(flags) => {
-                for c in flags.chars() {
+                let mut chars = flags.chars();
+                while let Some(c) = chars.next() {
                     match c {
                         'l' => list = true,
                         'n' => numbers = false,
@@ -5300,11 +5652,28 @@ fn builtin_fc(words: &[String]) -> i32 {
                         'W' => write = true,
                         'R' => read = true,
                         'A' => append = true,
-                        'e' => {
-                            i += 1;
-                            editor = words.get(i).cloned();
+                        'e' | 't' => {
+                            let rest: String = chars.by_ref().collect();
+                            if !rest.is_empty() {
+                                if c == 'e' {
+                                    editor = Some(rest);
+                                }
+                            } else {
+                                i += 1;
+                                match words.get(i) {
+                                    Some(arg) => {
+                                        if c == 'e' {
+                                            editor = Some(arg.clone());
+                                        }
+                                    }
+                                    None => {
+                                        builtin_err("fc", &format!("argument expected: -{}", c));
+                                        return 1;
+                                    }
+                                }
+                            }
+                            break;
                         }
-                        't' => i += 1,
                         _ => {}
                     }
                 }
@@ -5506,6 +5875,7 @@ fn builtin_fc(words: &[String]) -> i32 {
     }
     let editor = editor
         .or_else(|| var_get_opt("FCEDIT"))
+        .or_else(|| var_get_opt("EDITOR"))
         .unwrap_or_else(|| "vi".to_string());
     if editor == "-" {
         return crate::exec::run_string(&text);
@@ -6301,6 +6671,24 @@ mod tests {
 
     fn chars(s: &str) -> Vec<(char, bool)> {
         s.chars().map(|c| (c, false)).collect()
+    }
+
+    #[test]
+    fn sched_times_parse_like_zsh() {
+        let now = 1_000_000;
+        assert_eq!(sched_parse_time("+5:00", now), Some(now + 5 * 3600));
+        assert_eq!(sched_parse_time("+1", now), Some(now + 1));
+        assert_eq!(sched_parse_time("+1:2:3", now), Some(now + 3600 + 120 + 3));
+        assert_eq!(sched_parse_time("+0:1:2", now), Some(now + 62));
+        assert_eq!(sched_parse_time("3000000000", now), Some(3000000000));
+        assert!(sched_parse_time("+x", now).is_none());
+        assert!(sched_parse_time("5:00x", now).is_none());
+        let at = sched_parse_time("10:30", now).unwrap();
+        let tm = crate::zdatetime::localtime(at).unwrap();
+        assert_eq!((tm.tm_hour, tm.tm_min, tm.tm_sec), (10, 30, 0));
+        let at = sched_parse_time("10:30pm", now).unwrap();
+        let tm = crate::zdatetime::localtime(at).unwrap();
+        assert_eq!(tm.tm_hour, 22);
     }
 
     #[test]

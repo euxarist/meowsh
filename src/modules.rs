@@ -184,6 +184,10 @@ const DESCS: &[ModDesc] = &[
         ]),
     },
     ModDesc {
+        name: "zsh/ksh93",
+        features: Some(&["b:nameref"]),
+    },
+    ModDesc {
         name: "zsh/langinfo",
         features: Some(&["p:langinfo"]),
     },

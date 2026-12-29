@@ -2183,12 +2183,13 @@ fn equals_substitution_files_are_removed_when_the_command_finishes() {
         "leftover files in TMPDIR"
     );
 }
+
 #[test]
 fn missing_builtins_from_issue_40_exist() {
     // Issue #40: these zsh builtins were all "command not found".
     for name in [
-        "vared", "sched", "unhash", "logout", "bye", "chdir", "r", "getln", "pushln", "nameref",
-        "suspend", "ttyctl", "noglob",
+        "vared", "sched", "unhash", "logout", "bye", "chdir", "r", "getln", "pushln", "suspend",
+        "ttyctl", "noglob",
     ] {
         let o = zsh(&format!("whence -w {}", name));
         assert_eq!(
@@ -2202,16 +2203,46 @@ fn missing_builtins_from_issue_40_exist() {
 }
 
 #[test]
+fn nameref_is_a_ksh93_module_builtin() {
+    // zsh has nameref in the zsh/ksh93 module, not as a default builtin.
+    let o = zsh("whence -w nameref");
+    assert!(!o.stdout.contains("builtin"), "stdout: {}", o.stdout);
+    let o = zsh("nameref r=x");
+    assert_eq!(o.status, Some(127), "stderr: {}", o.stderr);
+    let o = zsh("zmodload zsh/ksh93; nameref r=x; x=5; print $r; r=6; print $x");
+    assert_eq!(o.stdout, "5\n6\n", "stderr: {}", o.stderr);
+}
+
+#[test]
 fn chdir_nameref_and_unhash_work() {
     let dir = TempDir::new().unwrap();
     let o = zsh(&format!("chdir {}; pwd", dir.path().display()));
     assert_eq!(o.stdout, format!("{}\n", dir.path().display()));
-    let o = zsh("nameref r=x; x=5; print $r; r=6; print $x");
+    let o = zsh("zmodload zsh/ksh93; nameref r=x; x=5; print $r; r=6; print $x");
     assert_eq!(o.stdout, "5\n6\n", "stderr: {}", o.stderr);
     let o = zsh(
         "unhash nosuchcmd; echo rc=$?; hash ls; unhash ls; echo rc2=$?; unhash ls; echo rc3=$?",
     );
     assert_eq!(o.stdout, "rc=1\nrc2=0\nrc3=1\n", "stderr: {}", o.stderr);
+    for script in ["unhash", "unhash -m", "unhash -a", "unhash -f", "unhash -d"] {
+        let o = zsh(script);
+        assert_eq!(o.status, Some(1), "{} -> status {:?}", script, o.status);
+        assert!(
+            o.stderr.contains("not enough arguments"),
+            "{} -> stderr: {}",
+            script,
+            o.stderr
+        );
+    }
+    // -m: no match is status 1 with no error; a bad pattern is reported.
+    let o = zsh("unhash -m 'nomatch*'; echo rc=$?");
+    assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
+    assert!(o.stderr.is_empty(), "stderr: {}", o.stderr);
+    let o = zsh("hash ls; unhash -m 'l*'; echo rc=$?");
+    assert_eq!(o.stdout, "rc=0\n", "stderr: {}", o.stderr);
+    let o = zsh("unhash -m '['");
+    assert_eq!(o.status, Some(1), "stderr: {}", o.stderr);
+    assert!(o.stderr.contains("bad pattern : ["), "stderr: {}", o.stderr);
 }
 
 #[test]
@@ -2245,11 +2276,57 @@ fn r_reexecutes_the_previous_command() {
 }
 
 #[test]
+fn fc_requires_editor_argument() {
+    let o = zsh("fc -e");
+    assert_eq!(o.status, Some(1), "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("argument expected: -e"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn fc_uses_fcedit_then_editor() {
+    let o = zsh("print -s 'echo orig'; FCEDIT=\"sed -i s/orig/fcedit/\"; \
+         EDITOR=\"sed -i s/orig/editor/\"; fc");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "fcedit\n", "stderr: {}", o.stderr);
+    let o = zsh("print -s 'echo orig'; EDITOR=\"sed -i s/orig/editor/\"; fc");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "editor\n", "stderr: {}", o.stderr);
+}
+
+#[test]
 fn pushln_and_getln_use_the_buffer_stack() {
     let o = zsh("pushln 'a b'; getln x y; print \"$x|$y\"; getln z; echo rc=$?");
     assert_eq!(o.stdout, "a|b\nrc=1\n", "stderr: {}", o.stderr);
     let o = zsh("pushln one; pushln two; getln a; getln b; print \"$a|$b\"");
     assert_eq!(o.stdout, "two|one\n");
+    // getln splits with IFS, like read.
+    let o = zsh("IFS=:; pushln 'a:b:c'; getln x y; print \"$x|$y\"");
+    assert_eq!(o.stdout, "a|b:c\n", "stderr: {}", o.stderr);
+    // Flags: -e echoes only, -A assigns an array, -n is accepted.
+    let o = zsh("pushln a; getln -e; echo rc=$? R=[$REPLY]");
+    assert_eq!(o.stdout, "a\nrc=0 R=[]\n", "stderr: {}", o.stderr);
+    let o = zsh("pushln a b; getln -A arr; print -l -- $arr");
+    assert_eq!(o.stdout, "a\nb\n", "stderr: {}", o.stderr);
+    let o = zsh("pushln a b; getln -n x y; echo \"$x|$y\"");
+    assert_eq!(o.stdout, "a|b\n", "stderr: {}", o.stderr);
+    // An empty stack assigns empty values, returns 1, and ignores stdin.
+    let o = zsh("echo from-stdin | { x=old; y=old; getln x y; echo rc=$? \"$x|$y\"; }");
+    assert_eq!(o.stdout, "rc=1 |\n", "stderr: {}", o.stderr);
+    // Flags getln does not accept, and completion context.
+    let o = zsh("getln -d :");
+    assert_eq!(o.status, Some(1), "stderr: {}", o.stderr);
+    assert!(o.stderr.contains("bad option: -d"), "stderr: {}", o.stderr);
+    let o = zsh("getln -l; echo rc=$?");
+    assert!(
+        o.stderr
+            .contains("no loaded module provides read for completion context"),
+        "stderr: {}",
+        o.stderr
+    );
 }
 
 #[test]
@@ -2266,6 +2343,21 @@ fn vared_needs_a_terminal() {
         "stderr: {}",
         o.stderr
     );
+    for (script, msg) in [
+        ("vared", "not enough arguments"),
+        ("vared -p", "argument expected: -p"),
+        ("vared -x foo", "bad option: -x"),
+        ("vared -a -A x", "specify only one of -a and -A"),
+        ("vared nonexist", "no such variable: nonexist"),
+        ("vared -g x y", "too many arguments"),
+        ("vared -t /nonexistent x", "no such variable: x"),
+        ("x=old; vared -t /nonexistent x", "can't access terminal"),
+        ("x=old; vared -t /dev/null x", "/dev/null: not a terminal"),
+    ] {
+        let o = zsh(script);
+        assert_eq!(o.status, Some(1), "{} -> status {:?}", script, o.status);
+        assert!(o.stderr.contains(msg), "{} -> stderr: {}", script, o.stderr);
+    }
 }
 
 #[test]
@@ -2288,9 +2380,40 @@ fn sched_lists_removes_and_fires() {
     assert_eq!(lines[1], "end");
     let o = zsh("sched -1; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n");
-    // A due event runs between commands.
-    let o = zsh("sched +0:01 'echo fired'; sleep 2; echo done");
+    // A due event runs between commands (+1 is seconds; +0:01 is minutes).
+    let o = zsh("sched +1 'echo fired'; sleep 2; echo done");
     assert_eq!(o.stdout, "fired\ndone\n", "stderr: {}", o.stderr);
+    // Events list in time order, with -o and a leading-dash command shown.
+    let o = zsh("sched 3000000002 'echo b'; sched 3000000001 'echo a'; \
+         sched -o +100 'echo y'; sched -- +200 -n echo; sched");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "stdout: {}", o.stdout);
+    assert!(lines[0].contains("-o echo y"), "stdout: {}", o.stdout);
+    assert!(lines[1].contains("-- -n echo"), "stdout: {}", o.stdout);
+    assert!(lines[2].contains("echo a"), "stdout: {}", o.stdout);
+    assert!(lines[3].contains("echo b"), "stdout: {}", o.stdout);
+    assert!(
+        o.stdout.lines().next().unwrap().contains(":") && lines[0].starts_with("  1 "),
+        "listing format: {}",
+        o.stdout
+    );
+    // Malformed invocations use zsh's messages.
+    for (script, msg) in [
+        ("sched +100", "not enough arguments"),
+        (
+            "sched +100 'echo x'; sched -0",
+            "usage for delete: sched -<item#>.",
+        ),
+        ("sched +abc cmd", "bad time specifier"),
+        ("sched -x", "bad option: -x"),
+        ("sched -", "option expected"),
+        ("sched -9", "not that many entries"),
+    ] {
+        let o = zsh(script);
+        assert_eq!(o.status, Some(1), "{} -> status {:?}", script, o.status);
+        assert!(o.stderr.contains(msg), "{} -> stderr: {}", script, o.stderr);
+    }
 }
 
 #[test]
@@ -2326,4 +2449,21 @@ fn suspend_stops_the_shell_until_continued() {
     let out = child.wait_with_output().expect("wait meowsh");
     assert_eq!(out.status.signal(), None);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "resumed\n");
+    // A login shell refuses to suspend without -f.
+    let o = run_mode(false, &["-l", "-c", "suspend"], "", None);
+    assert_eq!(o.status, Some(1), "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("can't suspend login shell"),
+        "stderr: {}",
+        o.stderr
+    );
+    // Extra arguments and bad options are errors.
+    let o = zsh("suspend foo; echo rc=$?");
+    assert!(
+        o.stderr.contains("too many arguments"),
+        "stderr: {}",
+        o.stderr
+    );
+    let o = zsh("suspend -x; echo rc=$?");
+    assert!(o.stderr.contains("bad option: -x"), "stderr: {}", o.stderr);
 }
