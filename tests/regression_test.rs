@@ -1892,11 +1892,13 @@ fn fc_write_tightens_permissions_on_an_existing_histfile() {
 
 #[test]
 fn deeply_nested_assignment_and_power_chains_error_instead_of_overflowing() {
-    // Issue #77: the depth counter was only bumped in unary(), so a
-    // long `a=a=...` chain or a right-associative `**` chain recursed
-    // until the thread stack overflowed (status 134) instead of
-    // returning the nested-too-deeply error.
-    let assign = format!("echo $((a{}=1))", "=a".repeat(3_000_000));
+    // Issue #77: the depth counter was only bumped in unary(), so these
+    // `a=a=...` and right-associative `**` chains were accepted and
+    // evaluated, and a multi-million-term chain overflowed the thread
+    // stack (status 134) instead of returning the nested-too-deeply
+    // error. Ten thousand terms already fail on the old code and stay
+    // well within the test harness's deadline on CI.
+    let assign = format!("echo $((a{}=1))", "=a".repeat(10_000));
     let o = piped(&assign);
     assert_eq!(
         o.signal, None,
@@ -1909,7 +1911,7 @@ fn deeply_nested_assignment_and_power_chains_error_instead_of_overflowing() {
         "assign chain stderr: {}",
         o.stderr
     );
-    let power = format!("echo $((2{}))", "**2".repeat(2_000_000));
+    let power = format!("echo $((2{}))", "**2".repeat(10_000));
     let o = piped(&power);
     assert_eq!(o.signal, None, "power chain crashed, status {:?}", o.status);
     assert_eq!(o.status, Some(1), "power chain status {:?}", o.status);
