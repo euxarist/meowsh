@@ -2405,11 +2405,15 @@ fn fc_requires_editor_argument() {
 
 #[test]
 fn fc_uses_fcedit_then_editor() {
-    let o = zsh("print -s 'echo orig'; FCEDIT=\"sed -i s/orig/fcedit/\"; \
-         EDITOR=\"sed -i s/orig/editor/\"; fc");
+    // Shell functions edit the fc temp file without depending on the
+    // host sed's -i syntax.
+    let o = zsh("ed1() { builtin print 'echo fcedit' > \"$1\"; }; \
+         ed2() { builtin print 'echo editor' > \"$1\"; }; \
+         print -s 'echo orig'; FCEDIT=ed1; EDITOR=ed2; fc");
     assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
     assert_eq!(o.stdout, "fcedit\n", "stderr: {}", o.stderr);
-    let o = zsh("print -s 'echo orig'; EDITOR=\"sed -i s/orig/editor/\"; fc");
+    let o = zsh("ed2() { builtin print 'echo editor' > \"$1\"; }; \
+         print -s 'echo orig'; EDITOR=ed2; fc");
     assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
     assert_eq!(o.stdout, "editor\n", "stderr: {}", o.stderr);
 }
