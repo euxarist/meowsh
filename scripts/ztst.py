@@ -20,13 +20,16 @@ but whose stderr differs, which is mostly wording of error messages.
 """
 
 import argparse
+import fcntl
 import os
+import pty
 import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import termios
 
 STATUS_RE = re.compile(r"^([-0-9]+)([A-Za-z]*)(?::(.*))?$")
 
@@ -523,6 +526,18 @@ def main():
                 env["SHELL"] = zsh_bin
                 env["HOME"] = os.path.join(testdir, "home.tmp")
                 os.makedirs(env["HOME"], exist_ok=True)
+                # A controlling tty, as zsh's test suite expects: some
+                # tests (W01history) send interactive output to /dev/tty,
+                # not to the captured stderr.
+                master, slave = pty.openpty()
+                tty_name = os.ttyname(slave)
+
+                def give_tty():
+                    os.setsid()
+                    fd = os.open(tty_name, os.O_RDWR)
+                    fcntl.ioctl(fd, termios.TIOCSCTTY, 0)
+                    os.close(fd)
+
                 try:
                     p = subprocess.run(
                         [zsh_bin, "-f", ztst_sh, os.path.join(testdir, name)],
@@ -533,6 +548,7 @@ def main():
                         text=True,
                         errors="surrogateescape",
                         timeout=args.timeout,
+                        preexec_fn=give_tty,
                     )
                     if p.returncode == 0:
                         status_str = "PASS"
@@ -555,6 +571,9 @@ def main():
                 except subprocess.TimeoutExpired:
                     failed_files += 1
                     print(f"{name[:-5]:24} TIMEOUT")
+                finally:
+                    os.close(slave)
+                    os.close(master)
             print(
                 f"\nnative ztst.zsh: {passed_files} pass, {xpass_files} xpass, "
                 f"{skipped_files} skip, {failed_files} fail"
