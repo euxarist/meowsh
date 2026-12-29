@@ -507,6 +507,13 @@ pub fn killpg(pgid: i32, sig: i32) -> i32 {
     unsafe { libc::killpg(pgid, sig) }
 }
 
+pub fn default_signal(sig: i32) {
+    // SAFETY: setting a signal disposition to the default handler.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+    }
+}
+
 pub fn ignore_signal(sig: i32) {
     unsafe {
         libc::signal(sig, libc::SIG_IGN);
